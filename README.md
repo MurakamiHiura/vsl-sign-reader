@@ -10,53 +10,44 @@ pinned: false
 
 # VSL Live Fingerspelling Reader
 
-Ứng dụng đọc **chữ cái và chữ số Ngôn ngữ Ký hiệu Việt Nam (VSL)** trực tiếp qua camera trước của laptop. Chương trình nhận 39 ký hiệu tĩnh (29 chữ cái tiếng Việt gồm cả `Ă, Â, Đ, Ê, Ô, Ơ, Ư` và 10 chữ số `0–9`), ghép dần thành từ/chuỗi trên màn hình, rồi tùy chọn gọi Gemini hoặc Groq để thêm dấu tiếng Việt cho dễ đọc.
+Đồ án cá nhân môn Trí tuệ nhân tạo với Python. Ứng dụng dùng webcam laptop để đọc 39 ký hiệu tĩnh trong Ngôn ngữ Ký hiệu Việt Nam (29 chữ cái tiếng Việt gồm `Ă, Â, Đ, Ê, Ô, Ơ, Ư` và 10 chữ số `0–9`), ghép dần thành chữ trên màn hình rồi tùy chọn gọi Gemini hoặc Groq thêm dấu tiếng Việt.
 
-Đồ án cá nhân môn *Trí tuệ nhân tạo với Python*.
+## Cách hoạt động
 
-## Bài toán & hướng làm
+Khi một người đánh vần tên riêng, địa chỉ hay số điện thoại bằng thủ ngữ, người không rành VSL thường phải tra bảng ảnh từng chữ. Ứng dụng này đọc trực tiếp từ webcam để rút ngắn bước đó.
 
-Người mới học VSL hoặc nhân viên tiếp tân, sinh viên bình thường khi cần đọc tên riêng, địa chỉ hay mã số được đánh vần bằng thủ ngữ thường phải tra bảng ảnh tĩnh hoặc nhờ ký hiệu lại nhiều lần. Việc viết luật `if-else` theo góc ngón tay không chịu nổi khi đổi người, đổi khoảng cách hay nghiêng cổ tay.
+Luồng xử lý đi qua bốn bước:
 
-Thay vì train trực tiếp trên ảnh pixel (dễ học nhầm phông nền phòng và chạy chậm trên CPU laptop), dự án dùng **MediaPipe HandLandmarker** lấy 21 điểm mốc 3D theo đơn vị mét (`hand_world_landmarks`), chuẩn hóa về gốc cổ tay rồi phân loại bằng `scikit-learn`. Cách này giúp:
+1. Trình duyệt mở webcam và chạy MediaPipe HandLandmarker cục bộ (~30 FPS). Tọa độ 2D dùng để vẽ khung xương bàn tay lên canvas, còn 21 điểm 3D theo đơn vị mét (`hand_world_landmarks`) gửi lên API mỗi 150 ms.
+2. Backend FastAPI (cổng `7860`) trừ tọa độ cổ tay, chia cho khoảng cách L2 lớn nhất để thành vector 63 số, rồi đưa vào mô hình MLP đã train (`models/vsl_model.joblib`, nặng 240 KB).
+3. Nếu xác suất dự đoán thấp hơn ngưỡng mặc định (`0.90`), giao diện báo "Không chắc chắn". Nếu vượt ngưỡng và người dùng giữ yên dáng tay 800 ms, chữ đó mới được ghi vào ô văn bản để tránh lặp `AAAA`.
+4. Bấm nút Format sẽ gọi `/format-text` (Gemini hoặc Groq, timeout 8 giây) để thêm dấu tiếng Việt. Nếu mất mạng hoặc chưa cài API key, API trả lại nguyên chuỗi thô với `provider: "fallback"`.
 
-- File model sau khi train (`models/vsl_model.joblib`) chỉ nặng khoảng **240 KB**, chạy nhẹ trên CPU laptop và deploy miễn phí trên Hugging Face Spaces không bị thiếu RAM.
-- Tách riêng backend **FastAPI** (cổng `7860`) với trang HTML/JS gọn nhẹ. Trình duyệt tự chạy MediaPipe để vẽ khung xương tay (~30 FPS) và chỉ gửi 63 con số JSON lên `/predict`, nên gần như không bị trễ mạng.
-- Chạy được cả lúc mất Wi-Fi ở lớp: `scripts/setup_assets.py` tải sẵn file `.task` và bộ JS/WASM về máy trước.
+Các file `.task` và WASM của MediaPipe được tải sẵn về máy bằng `scripts/setup_assets.py`, nên bản chạy ở `http://localhost:7860` vẫn dùng được khi không có Wi-Fi.
 
-```text
-Webcam laptop (~30 FPS) / Ảnh tải lên
-  -> MediaPipe HandLandmarker (2D để vẽ khung xương, 3D world landmarks để dự đoán)
-  -> Chuẩn hóa theo cổ tay & độ lớn bàn tay (vector 63 số)
-  -> FastAPI /predict (MLP model, ngưỡng tin cậy mặc định 0.90)
-  -> Hold-to-Commit (giữ ổn định 0.8s mới chốt 1 ký tự, tránh lặp "AAAA")
-  -> Tùy chọn gọi /format-text (Gemini / Groq) thêm dấu tiếng Việt, lỗi thì giữ nguyên chữ thô
-```
+## Dữ liệu và kết quả train
 
-## Kết quả huấn luyện hiện tại
+Tập huấn luyện ghép từ hai nguồn công khai:
 
-Dữ liệu train gộp từ hai nguồn công khai:
-1. **QIPEDC (Bộ GD&ĐT — tải từ Kaggle):** 58 video HD của đủ 29 chữ cái tiếng Việt và 10 chữ số `0–9` (gồm cả biến thể Bắc/Nam/Trung), trích khung hình ở đoạn giữa video (`30%–70%`) được **1.031 mẫu** (tỷ lệ MediaPipe bắt tay đạt **88,9%**).
-2. **Viet Nam Sign Language Detection v6 (ĐH Bách Khoa TP.HCM — Roboflow Universe):** lọc trùng theo ảnh gốc (`--dedupe-source-id`) được thêm **2.173 mẫu** cho 22 chữ cái gốc, tổng cộng **3.204 mẫu** trên 39 lớp.
+- QIPEDC (Bộ GD&ĐT, tải trên Kaggle): 58 video HD của đủ 29 chữ cái tiếng Việt và 10 chữ số `0–9`, gồm cả biến thể Bắc/Nam/Trung. Trích 20 khung hình ở đoạn giữa mỗi video (`30%–70%`) thu được 1.031 mẫu (MediaPipe bắt được tay ở 88,9% khung hình).
+- Viet Nam Sign Language Detection v6 (ĐH Bách Khoa TP.HCM, trên Roboflow Universe): 22 chữ cái gốc. Sau khi lọc trùng theo ảnh gốc (`--dedupe-source-id`) thu thêm 2.173 mẫu, nâng tổng tập train lên 3.204 mẫu cho 39 lớp.
 
-*(Lưu ý nhỏ: bộ Roboflow v6 có nhiều ô vuông đen cutout che ngón tay nên tỷ lệ MediaPipe bắt tay chỉ đạt 27%, đặc biệt thấp ở các chữ khép tay như `X, O, I, Q, M`. Nhờ gộp với bộ QIPEDC, tất cả 39 lớp đều giữ đủ mẫu sạch.)*
+Trên bộ Roboflow v6, MediaPipe chỉ bắt được tay ở 27% ảnh (thấp nhất ở `X` 0,5%, `O` 1,1%, `I` 1,5%, `Q` 4,8% và `M` 5,5%) vì ảnh có các ô vuông đen cutout che ngón tay và khung cắt khá sát. Gộp chung với QIPEDC giúp không lớp nào bị thiếu mẫu.
 
-Kết quả kiểm định chéo 5-fold theo nhóm (`StratifiedGroupKFold` theo `source_id`, đã cắt hậu tố `.rf.<hash>` của Roboflow để không rò rỉ dữ liệu):
+Đánh giá bằng kiểm định chéo 5-fold theo nhóm (`StratifiedGroupKFold` gom theo `source_id`, đã bỏ hậu tố `.rf.<hash>` của Roboflow):
 
 | Mô hình | Accuracy | Macro-F1 |
 |---|---:|---:|
-| **MLP (`normalized_augmented`)** | **91,82%** | **86,30%** |
+| MLP (`normalized_augmented`) | 91,82% | 86,30% |
 | KNN | 90,98% | 85,32% |
 | RandomForest | 90,76% | 84,63% |
 | SVM (RBF + Calibrated) | 77,12% | 53,06% |
 
-- So với chỉ dùng riêng QIPEDC (82,15% accuracy / 80,60% macro-F1), việc gộp thêm Roboflow v6 tăng **+9,67% accuracy** và **+5,70% macro-F1**.
-- Khi đặt ngưỡng tin cậy mặc định **`0.90`** (tự chọn từ xác suất out-of-fold CV), độ chính xác trên các dự đoán được chấp nhận đạt **97,89%** (12,8% khung hình mơ hồ được báo `"Không chắc chắn"` thay vì đoán bừa).
-- Chi tiết từng bảng số liệu nằm trong thư mục `reports/` (`cv_model_comparison.csv`, `cv_ablation.csv`, `cv_threshold_curve.csv`, `pose_reference.png`).
+So với chỉ train riêng trên QIPEDC (82,15% accuracy, 80,60% macro-F1), gộp thêm Roboflow v6 tăng 9,67 điểm accuracy và 5,70 điểm macro-F1. Ở ngưỡng `0.90` (chọn từ xác suất out-of-fold CV), độ chính xác trên các mẫu được chấp nhận đạt 97,89% và 12,8% mẫu rơi vào trạng thái không chắc chắn. Các bảng chi tiết lưu trong `reports/` (`cv_model_comparison.csv`, `cv_ablation.csv`, `cv_threshold_curve.csv`, `pose_reference.png`).
 
-## Cài đặt & chạy trên Windows (PowerShell)
+## Cài đặt và chạy trên Windows
 
-Cần **Python 3.14 (64-bit)** và Git. Phiên bản các thư viện chính (`mediapipe==1.5.0`, `scikit-learn==1.10.0`, `numpy==2.5.5`, `joblib==1.6.0`) đã khóa trong `requirements.txt` để model train trên máy bàn mở được ngay trên laptop và Docker.
+Yêu cầu Python 3.14 (64-bit) và Git. Các gói ảnh hưởng tới file `.joblib` (`mediapipe==1.5.0`, `scikit-learn==1.10.0`, `numpy==2.5.5`, `joblib==1.6.0`) đã khóa phiên bản trong `requirements.txt`.
 
 ```powershell
 git clone https://github.com/MurakamiHiura/vsl-sign-reader.git
@@ -67,53 +58,43 @@ python -m venv .venv
 pip install --upgrade pip
 pip install -r requirements.txt
 
-# Tải hand_landmarker.task và bộ JS/WASM về local để chạy offline
 python scripts/setup_assets.py
 ```
 
-Chạy server cục bộ (có 3 cách tùy bạn có gắn API key LLM hay không):
+Chạy server cục bộ:
 
 ```powershell
-# 1. Chạy thuần offline / fallback (không cần API key)
+# Chạy không cần API key LLM (fallback giữ nguyên văn bản thô)
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 7860
 
-# 2. Chạy kèm file .env (tạo từ .env.example rồi điền GEMINI_API_KEY hoặc GROQ_API_KEY)
+# Hoặc nạp file .env sau khi điền GEMINI_API_KEY / GROQ_API_KEY từ .env.example
 Copy-Item .env.example .env
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --env-file .env --host 0.0.0.0 --port 7860
 
-# 3. Hoặc gán nhanh biến môi trường trong cửa sổ PowerShell hiện tại
+# Hoặc truyền biến môi trường trực tiếp trong PowerShell
 $env:GEMINI_API_KEY = "your-api-key"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 7860
 ```
 
-Mở trình duyệt tại `http://localhost:7860` (và Swagger API tại `http://localhost:7860/docs`).
+Mở `http://localhost:7860` để dùng giao diện webcam và `http://localhost:7860/docs` để xem Swagger UI. Nếu chưa có `models/vsl_model.joblib`, server vẫn chạy được để kiểm tra `/health` (`model_loaded: false`), còn `/predict` trả mã `503`.
 
-Nếu chưa có file `models/vsl_model.joblib`, server vẫn khởi động bình thường để xem `/health` (`model_loaded: false`) và `/docs`, còn `/predict` sẽ báo `503`.
+## Train lại và chấm điểm trên laptop
 
-## Quy trình chuẩn bị dữ liệu, train lại & chấm điểm trên laptop
+### Train lại từ dữ liệu thô
 
-### 1. Chuẩn bị dữ liệu & train lại (trên máy bàn)
-
-Giải nén bộ Kaggle QIPEDC vào `data/raw/archive/` và bộ Roboflow YOLOv8 vào `data/raw/roboflow_vsl/`, rồi chạy:
+Giải nén bộ Kaggle QIPEDC vào `data/raw/archive/` và bộ Roboflow YOLOv8 vào `data/raw/roboflow_vsl/`, sau đó chạy theo thứ tự:
 
 ```powershell
-# Trích khung hình tĩnh từ 58 video QIPEDC (39 lớp, đủ 3 miền)
 .\.venv\Scripts\python.exe scripts/prepare_qipedc.py --archive-dir data/raw/archive --out-dir data/raw/qipedc_vsl --region all --frames-per-video 20
-
-# Kiểm tra phân bố lớp và tạo ảnh bảng mẫu dáng tay reports/pose_reference.png
 .\.venv\Scripts\python.exe scripts/audit_dataset.py --raw-dir data/raw/qipedc_vsl --out-grid reports/pose_reference.png
-
-# Trích xuất 21x3 hand_world_landmarks cho cả hai bộ
 .\.venv\Scripts\python.exe scripts/extract_landmarks.py --raw-dir data/raw/qipedc_vsl --out-csv data/processed/train_landmarks.csv --model-path static/models/hand_landmarker.task
 .\.venv\Scripts\python.exe scripts/extract_landmarks.py --raw-dir data/raw/roboflow_vsl --out-csv data/processed/roboflow_landmarks.csv --model-path static/models/hand_landmarker.task --dedupe-source-id
-
-# Train gộp, so sánh 4 thuật toán, chạy ablation và xuất model
 .\.venv\Scripts\python.exe scripts/train.py --train-csv data/processed/roboflow_landmarks.csv --extra-train-csv data/processed/train_landmarks.csv --models-dir models --reports-dir reports
 ```
 
-### 2. Quay tập kiểm thử riêng trên camera trước laptop & đánh giá
+### Quay tập test riêng trên camera trước laptop
 
-Để đo trung thực độ chính xác thực tế (không dùng dữ liệu đã từng train), mở `reports/pose_reference.png` xem chuẩn dáng tay rồi quay tập test riêng trên laptop:
+Mở `reports/pose_reference.png` để đối chiếu dáng tay, rồi quay tập test độc lập bằng camera trước laptop:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/collect_landmarks.py `
@@ -125,9 +106,9 @@ Giải nén bộ Kaggle QIPEDC vào `data/raw/archive/` và bộ Roboflow YOLOv8
   --camera 0
 ```
 
-Phím điều khiển trong cửa sổ OpenCV: `c` chụp 1 mẫu, `r` tự động chụp mỗi `0.25s`, `x` dừng chụp tự động, `n`/`p` đổi chữ kế tiếp/trước đó, `q` lưu và thoát. Có thể thêm `--labels A,B,C` để quay thử một nhóm chữ trước hoặc `--append` để quay tiếp phiên trước.
+Trong cửa sổ webcam: `c` chụp 1 mẫu, `r` chụp tự động mỗi `0.25s`, `x` dừng chụp tự động, `n` sang chữ sau, `p` về chữ trước, `q` lưu CSV và thoát. Dùng `--labels A,B,C` nếu chỉ muốn quay thử một nhóm chữ, hoặc `--append` để nối tiếp phiên trước.
 
-Sau đó chạy script đánh giá độc lập:
+Chạy đánh giá trên tập vừa quay:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/evaluate.py `
@@ -136,45 +117,45 @@ Sau đó chạy script đánh giá độc lập:
   --reports-dir reports
 ```
 
-Script tạo 4 file trong `reports/`: `laptop_evaluation_summary.json` (Accuracy, Macro-F1, F1 từng lớp, top 5 cặp nhầm nhiều nhất, độ trễ suy luận ms), `laptop_confusion_matrix.png`, `laptop_ablation_comparison.csv` và `laptop_threshold_curve.csv`.
+Kết quả xuất vào `reports/`: `laptop_evaluation_summary.json`, `laptop_confusion_matrix.png`, `laptop_ablation_comparison.csv` và `laptop_threshold_curve.csv`.
 
-## API & kiểm thử tự động (`pytest`)
+## API và kiểm thử
 
-| Endpoint | Mục đích |
+| Endpoint | Mô tả |
 |---|---|
-| `GET /health` | Trả về trạng thái server, tên model, danh sách 39 lớp, `default_threshold`, và `llm_provider` (`gemini` / `groq` / `fallback`) |
-| `POST /predict` | Nhận `{"landmarks": [[x,y,z]×21], "threshold": 0.90}` → trả `letter`, `uncertain`, `confidence`, `top3`, `latency_ms` (`422` nếu sai định dạng hoặc `NaN`/`Inf`) |
-| `POST /predict-image` | Upload file ảnh (`file`, giới hạn 10 MB, query `?threshold=...`) → trả thêm `hand_detected` (`400` nếu ảnh hỏng, `413` nếu quá dung lượng) |
-| `POST /format-text` | Nhận `{"raw_text": "..."}` → gọi Gemini/Groq thêm dấu tiếng Việt (timeout 8s, lỗi thì trả nguyên chuỗi gốc kèm `provider: "fallback"`) |
-| `GET /` & `GET /docs` | Giao diện web và tài liệu Swagger UI |
+| `GET /health` | Trạng thái server, tên model, danh sách 39 lớp, `default_threshold`, `llm_provider` |
+| `POST /predict` | Nhận `{"landmarks": [[x,y,z]×21], "threshold": 0.90}`, trả về `letter`, `uncertain`, `confidence`, `top3`, `latency_ms` (`422` nếu sai kích thước hoặc `NaN`/`Inf`) |
+| `POST /predict-image` | Upload ảnh (`file`, tối đa 10 MB, query `?threshold=...`), trả thêm `hand_detected` (`400` nếu ảnh hỏng, `413` nếu quá 10 MB) |
+| `POST /format-text` | Nhận `{"raw_text": "..."}`, gọi Gemini hoặc Groq thêm dấu tiếng Việt (timeout 8 giây, lỗi thì trả lại chữ gốc với `provider: "fallback"`) |
+| `GET /`, `GET /docs` | Giao diện web và Swagger UI |
 
-Chạy toàn bộ 113 unit/API test:
+Chạy bộ 113 unit/API test:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v -W error
 ```
 
-## Deploy miễn phí lên Hugging Face Spaces (Docker)
+## Deploy lên Hugging Face Spaces
 
-Repo đã có sẵn `Dockerfile` (`python:3.14-slim`, tự chạy `scripts/setup_assets.py` lúc build, user `UID 1000`, mở cổng `7860`) và YAML cấu hình Space ở đầu file này.
+`Dockerfile` dùng `python:3.14-slim`, tự chạy `scripts/setup_assets.py` lúc build, chạy dưới user `UID 1000` và mở cổng `7860`.
 
-1. Tạo Space mới tại https://huggingface.co/new-space → chọn **SDK = Docker (Blank)**, **CPU basic (Free)**, **Public**.
-2. Đẩy nhánh `main` từ máy lên Space:
+1. Tạo Space mới tại https://huggingface.co/new-space với SDK là Docker (Blank), phần cứng CPU basic (Free), chế độ Public.
+2. Push nhánh `main` sang remote của Space:
    ```powershell
    git remote add hf https://huggingface.co/spaces/<hf-username>/vsl-sign-reader
    git push hf main
    ```
-3. Vào **Settings → Variables and secrets** của Space, thêm `GEMINI_API_KEY` (hoặc `GROQ_API_KEY`) nếu muốn bật khôi phục dấu tiếng Việt online. Hugging Face tự cấp HTTPS để trình duyệt mở được webcam.
+3. Mở Settings -> Variables and secrets trên Space, thêm `GEMINI_API_KEY` (hoặc `GROQ_API_KEY`) nếu muốn bật thêm dấu online.
 
-Nếu có Docker Desktop ở máy, có thể test build trước:
+Kiểm tra Docker ở máy trước khi đẩy:
 
 ```powershell
 docker build -t vsl-sign-reader .
 docker run --rm -p 7860:7860 -e GEMINI_API_KEY="" vsl-sign-reader
 ```
 
-## Giới hạn & quyền riêng tư
+## Giới hạn
 
-- **Phạm vi nhận diện:** Chỉ đọc ký hiệu tĩnh 1 tay (29 chữ cái tiếng Việt + 10 chữ số `0–9`), chưa đọc câu ký hiệu động nhiều khung hình bằng hai tay hay biểu cảm khuôn mặt. Khi ghép nhiều ký tự và thêm dấu bằng LLM, tên riêng hiếm hoặc từ viết tắt đôi lúc vẫn cần chỉnh tay.
-- **Quyền riêng tư:** Video webcam được MediaPipe xử lý trực tiếp trên trình duyệt; chỉ tọa độ 21 điểm bàn tay gửi về API. Ứng dụng không lưu hình ảnh, không lưu video và không dùng cơ sở dữ liệu người dùng.
-- **Bảo mật key:** File `.env` đã nằm trong `.gitignore`; không đưa `GEMINI_API_KEY` hay `GROQ_API_KEY` vào mã nguồn frontend hoặc commit lên Git.
+Model chỉ nhận ký hiệu tĩnh bằng một tay (29 chữ cái tiếng Việt và 10 chữ số `0–9`), chưa nhận câu ký hiệu chuyển động hay biểu cảm khuôn mặt. Khi LLM thêm dấu cho chuỗi chữ đánh vần, tên riêng lạ hoặc từ viết tắt có thể bị đoán sai và cần sửa lại bằng tay.
+
+Ở chế độ webcam trên trình duyệt, khung hình được MediaPipe xử lý ngay trên máy người dùng và chỉ gửi 21 tọa độ bàn tay về `/predict`. Ứng dụng không lưu ảnh hay video webcam. File `.env` đã được đưa vào `.gitignore` để tránh lọt API key lên Git.
