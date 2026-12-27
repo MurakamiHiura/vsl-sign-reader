@@ -1,47 +1,43 @@
 # PHIẾU ĐĂNG KÝ ĐỀ TÀI ĐỒ ÁN
 
 **Môn học:** Trí tuệ nhân tạo với Python (Đồ án cuối kỳ — 60%)  
-**Nhóm:** Cá nhân (1 thành viên) · **Thành viên:** Sinh viên tự đề xuất  
+**Nhóm:** Cá nhân (1 sinh viên)  
 **Hạn bảo vệ:** Thứ Tư, 30/12/2026
 
----
-
-1. **Tên đề tài:** Hệ thống đọc chữ cái Ngôn ngữ Ký hiệu Việt Nam (VSL) theo thời gian thực (*VSL Live Fingerspelling Reader*)
-2. **Mã đề tài trong danh mục (hoặc "Tự đề xuất"):** Tự đề xuất (hướng kết hợp Computer Vision + LLM)
+1. **Tên đề tài:** Ứng dụng đọc chữ cái và chữ số Ngôn ngữ Ký hiệu Việt Nam (VSL) qua webcam laptop (*VSL Live Fingerspelling Reader*)
+2. **Mã đề tài trong danh mục:** Tự đề xuất (kết hợp Computer Vision + LLM)
 3. **Độ khó tự đánh giá:** ⭐⭐⭐
 4. **NGƯỜI DÙNG CỤ THỂ:**
-   - **Đối tượng:** Sinh viên, người mới học VSL hoặc nhân viên tiếp tân/dịch vụ (người nghe) cần đọc tên riêng, địa chỉ hoặc từ ngắn được đánh vần bằng thủ ngữ VSL qua webcam laptop.
-   - **Hiện tại họ làm việc này bằng cách nào?** Tra bảng chữ cái tĩnh thủ công hoặc nhờ người ký hiệu lặp lại nhiều lần/viết ra giấy.
-   - **Sản phẩm giúp họ tiết kiệm được gì?** Tự động nhận diện từng chữ cái theo thời gian thực trên webcam, ghép thành từ/cụm từ ổn định và tùy chọn khôi phục dấu tiếng Việt để đọc/nghe trực tiếp, giảm thời gian giao tiếp và sai sót khi đọc đánh vần.
+   - **Đối tượng:** Sinh viên mới học VSL hoặc nhân viên tiếp tân, quầy dịch vụ cần đọc tên riêng, địa chỉ, số điện thoại hay mã số được đánh vần bằng thủ ngữ trên webcam laptop.
+   - **Cách họ đang làm hiện tại:** Phải mở bảng ảnh chữ cái VSL tra từng ký tự hoặc nhờ người ký hiệu làm chậm lại, viết ra giấy.
+   - **Sản phẩm giúp được gì:** Tự nhận diện từng chữ cái/chữ số trực tiếp qua camera, ghép dần thành từ khi giữ tay ổn định và có nút nhờ LLM thêm dấu tiếng Việt + đọc to, giúp đọc nhanh hơn và đỡ nhầm chữ.
 5. **DỮ LIỆU:**
-   - **Nguồn:** Bộ dữ liệu bảng chữ cái tĩnh VSL công khai trên Roboflow Universe (ví dụ: *Viet Nam Sign Language Detection*) hoặc Kaggle (~22–24 lớp chữ cái tĩnh), kết hợp tập tự quay bằng camera trước laptop (`data/test/laptop_test_landmarks.csv`).
-   - **Đã có trong tay chưa?** ☐ Có, số lượng: ______  ☑ Chưa, dự kiến có ngày: 28/12/2026 (tải và kiểm tra audit ở Chặng 1 trước khi huấn luyện).
-   - **Có được phép sử dụng không?** Có — dữ liệu công khai cho mục đích học thuật/nghiên cứu và dữ liệu tự quay cá nhân có kiểm soát quyền riêng tư (không lưu video webcam lên server, không đưa dữ liệu thô lên Git).
-   - **Bộ kiểm thử dự kiến:** Tập `data/test/laptop_test_landmarks.csv` tự quay riêng từ camera trước laptop (~15–20 khung hình `hand_world_landmarks` cho mỗi lớp ở nhiều góc/khoảng cách, tách biệt hoàn toàn với tập train để kiểm thử zero-shot không rò rỉ dữ liệu) cùng bộ kiểm thử tự động `pytest`.
+   - **Nguồn:** Kết hợp hai bộ dữ liệu VSL công khai là bộ từ điển video **QIPEDC** (Bộ GD&ĐT trên Kaggle — 58 video HD của đủ 29 chữ cái tiếng Việt và 10 chữ số `0–9`, gồm các biến thể vùng miền Bắc/Nam/Trung) và bộ ảnh **Viet Nam Sign Language Detection v6** (ĐH Bách Khoa TP.HCM trên Roboflow Universe — 22 chữ cái gốc).
+   - **Đã có trong tay chưa?** ☑ Có, số lượng: **3.204 mẫu điểm mốc 3D hợp lệ** trên 39 lớp (1.031 mẫu trích từ QIPEDC + 2.173 mẫu lọc trùng theo ảnh gốc từ Roboflow v6).
+   - **Có được phép sử dụng không?** Có — cả hai đều là dữ liệu công khai (CC BY 4.0 / nguồn học thuật); phần test tự quay cá nhân không lưu video lên server và không đưa dữ liệu thô lên Git.
+   - **Bộ kiểm thử dự kiến:** Quay tập kiểm thử độc lập trên camera trước của laptop (`data/test/laptop_test_landmarks.csv`, ~15 mẫu/lớp, tách hoàn toàn khỏi tập train) kết hợp bộ 113 unit/API test bằng `pytest`.
 6. **VÌ SAO CẦN AI? Nếu không dùng AI thì giải quyết thế nào và tại sao không đủ?**
-   - Hình dáng bàn tay thay đổi liên tục theo kích thước tay từng người, góc camera, độ cong khớp ngón tay và điều kiện ánh sáng — không thể viết bằng các lệnh `if-else` ngưỡng góc cố định.
-   - Mô hình học máy huấn luyện trên tọa độ khung xương bàn tay 3D đã chuẩn hóa (`hand_world_landmarks` 21×3 theo mét) giúp khái quát hóa tốt theo nhiều người dùng và phông nền, đồng thời tầng LLM (`Gemini`/`Groq`) xử lý phần khôi phục dấu tiếng Việt và sửa lỗi chính tả nhẹ mà luật cứng không bao quát được.
+   - Bàn tay mỗi người có tỷ lệ ngón khác nhau, góc quay webcam và độ nghiêng cổ tay cũng thay đổi liên tục nên viết `if-else` theo ngưỡng góc cứng rất dễ sai khi đổi người hoặc đổi ánh sáng.
+   - Dùng mô hình học máy (`scikit-learn`) trên 21 điểm mốc 3D đã chuẩn hóa theo cổ tay giải quyết tốt sự biến thiên dáng tay và không bị ảnh hưởng bởi phông nền phòng; còn phần thêm dấu tiếng Việt và sửa lỗi đánh vần nhẹ thì luật cứng không đoán ngữ cảnh được nên cần LLM (`Gemini`/`Groq`).
 7. **ĐO CHẤT LƯỢNG BẰNG GÌ?**
-   - Kiểm định chéo 5-fold theo nhóm (`GroupKFold` theo `source_id` đã loại bỏ hậu tố tăng cường dữ liệu) để so sánh 4 thuật toán (`KNN`, `RandomForest`, `SVC`, `MLPClassifier`) theo **Accuracy** và **Macro-F1**.
-   - Thí nghiệm so sánh trước/sau (ablation 3 mức): tọa độ thô vs chuẩn hóa cổ tay/tỷ lệ vs chuẩn hóa + tăng cường dữ liệu.
-   - Đánh giá độc lập trên tập kiểm thử laptop chưa từng thấy: **Accuracy**, **Macro-F1**, **F1 từng lớp**, **ma trận nhầm lẫn (confusion matrix)**, phân tích top 5 cặp chữ hay nhầm nhất, khảo sát ngưỡng tin cậy (`0.50–0.90`, mặc định `0.70`) và đo **độ trễ suy luận (ms)** / FPS thực tế.
+   - Kiểm định chéo 5-fold theo nhóm (`StratifiedGroupKFold` gom theo `source_id` sau khi bỏ hậu tố `.rf.<hash>` của Roboflow) để so sánh 4 mô hình `KNN`, `RandomForest`, `SVM (RBF)` và `MLP` theo **Accuracy** và **Macro-F1**.
+   - So sánh trước/sau (ablation 3 mức): tọa độ thô vs chuẩn hóa cổ tay/tỷ lệ vs chuẩn hóa + tăng cường dữ liệu 3D (lật ngang, xoay ±15°, nhiễu theo kích thước tay).
+   - Chấm độc lập trên tập tự quay bằng camera trước laptop: **Accuracy**, **Macro-F1**, **F1 từng lớp**, **Confusion Matrix**, top 5 cặp chữ hay nhầm nhất, bảng đánh đổi theo ngưỡng tin cậy (`0.50–0.90`) và độ trễ suy luận (ms/mẫu).
 8. **KIẾN TRÚC DỰ KIẾN:**
-   - **Pipeline dữ liệu & mô hình (`src/vsl/`, `scripts/`):** Dùng `mediapipe.tasks.python.vision.HandLandmarker` trích xuất 21 điểm 3D `hand_world_landmarks`; chuẩn hóa bất biến vị trí (trừ tọa độ cổ tay) và bất biến kích thước (chia L2 max norm); tăng cường dữ liệu chỉ trong fold train (lật ngang, xoay ±15°, nhiễu Gaussian); huấn luyện `scikit-learn` và xuất `models/vsl_model.joblib`.
-   - **Backend API (`app/` — FastAPI cổng `7860`):** `GET /health`, `POST /predict` (nhận 21×3 `hand_world_landmarks`), `POST /predict-image` (nhận ảnh upload, chạy OpenCV + MediaPipe Python), `POST /format-text` (gọi `Gemini`/`Groq` qua `httpx` timeout 8s khôi phục dấu tiếng Việt kèm fallback an toàn về văn bản thô).
-   - **Giao diện người dùng (`static/`):** HTML/JS/CSS thuần (không cần Node/build), chạy `@mediapipe/tasks-vision` cục bộ 100% offline từ `static/vendor/mediapipe/` và `static/models/hand_landmarker.task`; vẽ khung xương 2D lên `<canvas>` (~30 FPS) và gửi `worldLandmarks` tới `/predict` với cơ chế giữ ổn định (`hold-to-commit` 800ms, ngưỡng 0.70, chống lặp chữ).
-   - **Đóng gói & triển khai:** `Dockerfile` (`python:3.14-slim`, cổng `7860`) chạy cục bộ tại `http://localhost:7860` và deploy lên Hugging Face Spaces (HTTPS cho webcam).
+   - **Xử lý dữ liệu & huấn luyện (`src/vsl/`, `scripts/`):** Dùng `mediapipe.tasks.python.vision.HandLandmarker` lấy 21×3 `hand_world_landmarks` (mét), chuẩn hóa về gốc cổ tay và chia cho khoảng cách L2 lớn nhất, tăng cường dữ liệu chỉ trong fold train rồi xuất `models/vsl_model.joblib` (~240 KB).
+   - **Backend FastAPI (`app/`, cổng `7860`):** Gồm `GET /health`, `POST /predict` (nhận 21×3 tọa độ), `POST /predict-image` (upload ảnh kiểm thử, có giới hạn 10 MB), và `POST /format-text` (gọi Gemini/Groq timeout 8s để thêm dấu tiếng Việt, khi mất mạng hoặc thiếu key tự trả nguyên văn bản gốc).
+   - **Giao diện web tối giản (`static/`):** Thuần HTML/CSS/JS không cần build, chạy MediaPipe cục bộ trên trình duyệt (~30 FPS) từ tài nguyên đã tải sẵn về máy (dùng được cả khi offline lúc bảo vệ). Có cơ chế giữ ổn định `800 ms` mới chốt chữ (`Hold-to-Commit`), báo `"Không chắc chắn"` dưới ngưỡng tin cậy, và đọc tiếng Việt bằng `speechSynthesis`.
+   - **Đóng gói & triển khai:** Đóng gói bằng `Dockerfile` (`python:3.14-slim`, cổng `7860`), mã nguồn đẩy lên GitHub (`https://github.com/MurakamiHiura/vsl-sign-reader`) và deploy bản public HTTPS trên Hugging Face Spaces.
 9. **PHÂN CÔNG:**
 
 | Thành viên | Phụ trách |
 |---|---|
-| Cá nhân (1 thành viên) | Toàn bộ quy trình: chuẩn bị & audit dữ liệu VSL, trích xuất & chuẩn hóa landmark, huấn luyện & đánh giá mô hình, xây dựng FastAPI backend + tích hợp LLM fallback, giao diện HTML/JS offline, kiểm thử `pytest`, đóng gói Docker & triển khai Hugging Face Spaces. |
+| Cá nhân (1 sinh viên) | Thực hiện toàn bộ từ thu thập & trích xuất dữ liệu, train và đánh giá mô hình, viết FastAPI + giao diện web offline, viết test `pytest`, đóng gói Docker và deploy Hugging Face Spaces. |
 
-10. **KẾ HOẠCH TRIỂN KHAI (Nước rút 2,5 ngày: Tối CN 27/12 → Thứ Tư 30/12/2026):**
-    - **Chặng 1 (Sáng Thứ Hai 28/12):** Dựng khung dự án, tải & kiểm tra bộ dữ liệu VSL công khai (tạo `reports/pose_reference.png`), trích xuất điểm mốc 3D ra CSV.
-    - **Chặng 2 (Chiều Thứ Hai 28/12):** Chuẩn hóa + tăng cường dữ liệu, huấn luyện & so sánh 4 thuật toán ML + ablation, xuất `models/vsl_model.joblib`.
-    - **Chặng 3 (Tối Thứ Hai 28/12 – Sáng Thứ Ba 29/12):** Xây dựng FastAPI backend (`/health`, `/predict`, `/predict-image`, `/format-text`) + viết toàn bộ bộ test `pytest`.
-    - **Chặng 4 (Chiều Thứ Ba 29/12):** Hoàn thiện giao diện HTML/JS webcam trực tiếp + thanh giữ chữ, tự quay tập test camera trước laptop, chạy `scripts/evaluate.py` xuất biểu đồ & số liệu báo cáo.
-    - **Chặng 5 (Tối Thứ Ba 29/12 – Sáng Thứ Tư 30/12):** Viết `Dockerfile`, đẩy mã nguồn lên GitHub + `README.md`, deploy lên Hugging Face Spaces, kiểm tra cả link HTTPS online lẫn bản chạy local dự phòng và hoàn thiện tài liệu bảo vệ.
+10. **KẾ HOẠCH TRIỂN KHAI (27/12 → 30/12/2026):**
+    - **27–28/12:** Dựng khung dự án, cài môi trường Python 3.14, viết module chuẩn hóa 3D, trích xuất dữ liệu QIPEDC + Roboflow v6, train so sánh 4 thuật toán (`MLP` đạt 91,82% CV accuracy), hoàn thiện FastAPI, giao diện web offline, 113 test `pytest` và đẩy lên GitHub.
+    - **29/12:** Test trực tiếp trên camera trước laptop, quay tập kiểm thử độc lập (`collect_landmarks.py`), chạy `evaluate.py` lấy Confusion Matrix và số liệu báo cáo, gắn `GEMINI_API_KEY` và deploy lên Hugging Face Spaces.
+    - **30/12:** Kiểm tra lại link Hugging Face Spaces + bản chạy offline dự phòng trên laptop và hoàn thiện slide bảo vệ.
 
 ---
 ─────────────── PHẦN CỦA GIẢNG VIÊN ───────────────
