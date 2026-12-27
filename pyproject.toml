@@ -1,0 +1,9 @@
+[project]
+name = "vsl-sign-reader"
+version = "0.1.0"
+description = "Vietnamese Sign Language (VSL) Live Fingerspelling Reader"
+requires-python = ">=3.14"
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]

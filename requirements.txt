@@ -1,0 +1,14 @@
+mediapipe==1.5.0
+scikit-learn==1.10.0
+numpy==2.5.5
+joblib==1.6.0
+fastapi
+uvicorn[standard]
+python-multipart
+httpx
+pydantic
+pandas
+matplotlib
+opencv-python
+pyyaml
+pytest
