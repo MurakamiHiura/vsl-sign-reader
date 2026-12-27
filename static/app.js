@@ -447,19 +447,30 @@ function drawMirroredFrameAndSkeleton(landmarks2d) {
   ctx.restore();
 }
 
-function handleModelUnavailable() {
-  state.modelLoaded = false;
-  dom.modelWarning.hidden = false;
-  setBadge(dom.apiStatusBadge, "Chưa tải model", "warn");
-  setBadge(dom.modelInfoBadge, "Model: chưa có", "warn");
+function isClassifierUnavailableDetail(detail) {
+  return (
+    typeof detail === "string" &&
+    detail.trim().toLowerCase() === "model is not loaded"
+  );
+}
+
+function resetLatestPredictionUncertain(handDetected) {
   state.latestPrediction = {
-    handDetected: state.handCurrentlyDetected,
+    handDetected,
     letter: null,
     uncertain: true,
     confidence: 0,
     top3: [],
     latencyMs: null,
   };
+}
+
+function handleModelUnavailable() {
+  state.modelLoaded = false;
+  dom.modelWarning.hidden = false;
+  setBadge(dom.apiStatusBadge, "Chưa tải model", "warn");
+  setBadge(dom.modelInfoBadge, "Model: chưa có", "warn");
+  resetLatestPredictionUncertain(state.handCurrentlyDetected);
 }
 
 async function sendLandmarksPrediction(worldLandmarks, epoch, handEpoch, nowMs) {
@@ -484,15 +495,30 @@ async function sendLandmarksPrediction(worldLandmarks, epoch, handEpoch, nowMs) 
     if (epoch !== state.sessionEpoch || !state.running) return;
 
     if (res.status === 503) {
-      handleModelUnavailable();
+      const errBody = await res.json().catch(() => null);
+      if (epoch !== state.sessionEpoch || !state.running) return;
+      const detail =
+        errBody && typeof errBody.detail === "string" ? errBody.detail : "";
+      if (isClassifierUnavailableDetail(detail)) {
+        handleModelUnavailable();
+      } else {
+        console.warn(`POST /predict trả về HTTP 503: ${detail || "unknown"}`);
+        if (handEpoch === state.handEpoch) {
+          resetLatestPredictionUncertain(state.handCurrentlyDetected);
+        }
+      }
       return;
     }
     if (!res.ok) {
       console.warn(`POST /predict trả về HTTP ${res.status}`);
+      if (handEpoch === state.handEpoch) {
+        resetLatestPredictionUncertain(state.handCurrentlyDetected);
+      }
       return;
     }
 
     const data = await res.json();
+    if (epoch !== state.sessionEpoch || !state.running) return;
     if (!state.handCurrentlyDetected || handEpoch !== state.handEpoch) return;
 
     state.latestPrediction = {
@@ -504,8 +530,11 @@ async function sendLandmarksPrediction(worldLandmarks, epoch, handEpoch, nowMs) 
       latencyMs: Number(data.latency_ms),
     };
   } catch (err) {
-    if (epoch === state.sessionEpoch) {
+    if (epoch === state.sessionEpoch && state.running) {
       console.warn("Lỗi gọi POST /predict:", err);
+      if (handEpoch === state.handEpoch) {
+        resetLatestPredictionUncertain(state.handCurrentlyDetected);
+      }
     }
   } finally {
     if (epoch === state.sessionEpoch) {
@@ -558,15 +587,36 @@ async function sendSnapshotPrediction(epoch, nowMs) {
     if (epoch !== state.sessionEpoch || !state.running) return;
 
     if (res.status === 503) {
-      handleModelUnavailable();
+      const errBody = await res.json().catch(() => null);
+      if (epoch !== state.sessionEpoch || !state.running) return;
+      const detail =
+        errBody && typeof errBody.detail === "string" ? errBody.detail : "";
+      if (isClassifierUnavailableDetail(detail)) {
+        handleModelUnavailable();
+      } else {
+        console.warn(
+          `POST /predict-image trả về HTTP 503: ${detail || "unknown"}`
+        );
+        state.handCurrentlyDetected = false;
+        resetLatestPredictionUncertain(false);
+        showCameraError(
+          detail
+            ? `Chế độ Server Snapshot không khả dụng: ${detail}`
+            : "Chế độ Server Snapshot tạm thời không khả dụng (HTTP 503)."
+        );
+      }
       return;
     }
     if (!res.ok) {
       console.warn(`POST /predict-image trả về HTTP ${res.status}`);
+      state.handCurrentlyDetected = false;
+      resetLatestPredictionUncertain(false);
       return;
     }
 
     const data = await res.json();
+    if (epoch !== state.sessionEpoch || !state.running) return;
+    showCameraError("");
     const detected = Boolean(data.hand_detected);
     state.handCurrentlyDetected = detected;
     state.latestPrediction = {
@@ -578,8 +628,10 @@ async function sendSnapshotPrediction(epoch, nowMs) {
       latencyMs: Number(data.latency_ms),
     };
   } catch (err) {
-    if (epoch === state.sessionEpoch) {
+    if (epoch === state.sessionEpoch && state.running) {
       console.warn("Lỗi gọi POST /predict-image:", err);
+      state.handCurrentlyDetected = false;
+      resetLatestPredictionUncertain(false);
     }
   } finally {
     if (epoch === state.sessionEpoch) {
@@ -939,13 +991,13 @@ async function handleImagePredict() {
     const payload = await res.json().catch(() => null);
 
     if (!res.ok) {
-      if (res.status === 503) {
-        handleModelUnavailable();
-      }
       const detail =
         payload && typeof payload.detail === "string"
           ? payload.detail
           : `HTTP ${res.status}`;
+      if (res.status === 503 && isClassifierUnavailableDetail(detail)) {
+        handleModelUnavailable();
+      }
       renderUploadMessage(`Lỗi nhận diện ảnh: ${detail}`, true);
       return;
     }
