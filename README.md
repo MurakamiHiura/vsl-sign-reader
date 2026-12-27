@@ -72,7 +72,14 @@ python scripts/setup_assets.py
 Copy-Item .env.example .env
 # Mở .env và điền GEMINI_API_KEY hoặc GROQ_API_KEY
 
-# Khởi chạy FastAPI + giao diện web
+# Khởi chạy FastAPI + giao diện web (nạp .env qua --env-file vì app không tự đọc .env)
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --env-file .env --host 0.0.0.0 --port 7860
+
+# Hoặc chạy ở chế độ fallback (không cần file .env / không gọi LLM)
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 7860
+
+# Hoặc truyền biến môi trường trực tiếp trong phiên PowerShell hiện tại
+$env:GEMINI_API_KEY = "your-api-key"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 7860
 ```
 
