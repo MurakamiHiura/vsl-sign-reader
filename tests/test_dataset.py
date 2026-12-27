@@ -8,6 +8,7 @@ from vsl.dataset import (
     LANDMARK_COLUMNS,
     LabeledSample,
     discover_samples,
+    landmarks_to_row,
     load_landmarks_csv,
     save_landmarks_csv,
 )
@@ -219,4 +220,91 @@ def test_audit_dataset_and_extract_scripts_end_to_end(tmp_path: Path):
     assert pts.shape == (0, 21, 3)
     assert len(labels) == 0
     assert len(src_ids) == 0
+
+
+def test_landmarks_to_row_roundtrip_and_shape_validation(tmp_path: Path):
+    pts = np.arange(63, dtype=np.float32).reshape(21, 3) * 0.005
+    row = landmarks_to_row("Đ", "src_vn_01", pts)
+    assert row["label"] == "Đ"
+    assert row["source_id"] == "src_vn_01"
+    assert len(row) == 2 + 63
+
+    csv_path = tmp_path / "from_helper.csv"
+    save_landmarks_csv([row], csv_path)
+    loaded_pts, labels, src_ids = load_landmarks_csv(csv_path)
+    assert loaded_pts.shape == (1, 21, 3)
+    assert list(labels) == ["Đ"]
+    assert list(src_ids) == ["src_vn_01"]
+    np.testing.assert_allclose(loaded_pts[0], pts, atol=1e-6)
+
+    with pytest.raises(ValueError):
+        landmarks_to_row("A", "src", np.zeros((20, 3), dtype=np.float32))
+
+
+def test_extract_dataset_landmarks_positive_detection(monkeypatch, tmp_path: Path):
+    import cv2
+
+    from scripts.extract_landmarks import extract_dataset_landmarks
+
+    dummy_model = tmp_path / "dummy.task"
+    dummy_model.write_bytes(b"dummy")
+
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir(parents=True)
+    (raw_dir / "data.yaml").write_text("names: ['A', 'Đ']\n", encoding="utf-8")
+    (raw_dir / "train" / "images").mkdir(parents=True)
+    (raw_dir / "train" / "labels").mkdir(parents=True)
+
+    img = np.full((80, 100, 3), 150, dtype=np.uint8)
+    ok, buf = cv2.imencode(".png", img)
+    assert ok
+
+    for stem, cls_id in [("mẫu_01.rf.aaa111", 0), ("sample_02.rf.bbb222", 1)]:
+        (raw_dir / "train" / "images" / f"{stem}.png").write_bytes(buf.tobytes())
+        (raw_dir / "train" / "labels" / f"{stem}.txt").write_text(
+            f"{cls_id} 0.5 0.5 0.4 0.5\n", encoding="utf-8"
+        )
+
+    expected_pts = np.arange(63, dtype=np.float32).reshape(21, 3) * 0.002
+    fake_lms = [
+        SimpleNamespace(x=float(x), y=float(y), z=float(z))
+        for x, y, z in expected_pts
+    ]
+
+    class FakeLandmarker:
+        def __init__(self):
+            self.calls = 0
+
+        def detect(self, mp_image):
+            self.calls += 1
+            # First sample succeeds, second sample simulates missed detection.
+            if self.calls == 1:
+                return SimpleNamespace(hand_world_landmarks=[fake_lms])
+            return SimpleNamespace(hand_world_landmarks=[])
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        "vsl.mediapipe_extractor.vision.HandLandmarker.create_from_options",
+        lambda options: FakeLandmarker(),
+    )
+
+    out_csv = tmp_path / "processed" / "train_landmarks.csv"
+    detected, total = extract_dataset_landmarks(
+        raw_dir=raw_dir,
+        out_csv=out_csv,
+        model_path=dummy_model,
+    )
+    assert total == 2
+    assert detected == 1
+    assert out_csv.is_file()
+
+    loaded_pts, labels, src_ids = load_landmarks_csv(out_csv)
+    assert loaded_pts.shape == (1, 21, 3)
+    assert loaded_pts.dtype == np.float32
+    assert list(labels) == ["A"]
+    assert list(src_ids) == ["mẫu_01"]
+    np.testing.assert_allclose(loaded_pts[0], expected_pts, atol=1e-6)
+
 
