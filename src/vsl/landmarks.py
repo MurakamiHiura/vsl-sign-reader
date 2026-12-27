@@ -70,6 +70,7 @@ def augment_landmarks(
     arr = _validate_points(points)
     origin = arr[0].copy()
     centered = arr - origin
+    hand_scale = float(np.max(np.linalg.norm(centered, axis=1)))
 
     variants: list[np.ndarray] = [arr.copy()]
 
@@ -85,7 +86,13 @@ def augment_landmarks(
 
         rotated = centered.copy()
         rotated[:, :2] = rotated[:, :2] @ rot_2d.T
-        noise = rng.normal(0.0, jitter_std, size=rotated.shape).astype(np.float32)
+        if hand_scale > 0.0:
+            noise = rng.normal(
+                0.0, jitter_std * hand_scale, size=rotated.shape
+            ).astype(np.float32)
+        else:
+            noise = np.zeros_like(rotated)
+        noise[0] = 0.0
         variants.append((rotated + noise + origin).astype(np.float32, copy=False))
 
     return variants

@@ -62,7 +62,11 @@ async def _call_gemini(
     response.raise_for_status()
     data = response.json()
     parts = data["candidates"][0]["content"]["parts"]
-    return "".join(str(part.get("text", "")) for part in parts).strip()
+    return "".join(
+        part["text"]
+        for part in parts
+        if isinstance(part, dict) and isinstance(part.get("text"), str)
+    ).strip()
 
 
 async def _call_groq(
@@ -88,7 +92,10 @@ async def _call_groq(
     response = await client.post(url, json=payload, headers=headers, timeout=timeout_s)
     response.raise_for_status()
     data = response.json()
-    return str(data["choices"][0]["message"]["content"]).strip()
+    content = data["choices"][0]["message"]["content"]
+    if not isinstance(content, str):
+        return ""
+    return content.strip()
 
 
 async def format_vietnamese_text(

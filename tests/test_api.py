@@ -328,6 +328,46 @@ def test_predict_image_error_and_success_modes(tmp_path: Path) -> None:
     _run_with_app(app_degenerate, _check_degenerate)
 
 
+def test_predict_image_rejects_oversized_upload_and_cv2_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundle_path, _, _ = _create_trained_bundle(tmp_path)
+    app = create_app(
+        model_path=bundle_path,
+        extractor=_StubExtractor(None),
+        static_dir=tmp_path / "no_static",
+    )
+
+    oversized_bytes = b"\x00" * (10 * 1024 * 1024 + 1)
+    png_bytes = _make_png_bytes()
+
+    async def _check_oversized(client: httpx.AsyncClient) -> None:
+        resp = await client.post(
+            "/predict-image",
+            files={"file": ("huge.png", oversized_bytes, "image/png")},
+        )
+        assert resp.status_code == 413
+        assert "10 MB" in resp.json()["detail"]
+
+    _run_with_app(app, _check_oversized)
+
+    def _raise_cv2_error(buf: np.ndarray, flags: int) -> np.ndarray | None:
+        raise cv2.error("simulated decode error")
+
+    monkeypatch.setattr("app.main.cv2.imdecode", _raise_cv2_error)
+
+    async def _check_cv2_error(client: httpx.AsyncClient) -> None:
+        resp = await client.post(
+            "/predict-image",
+            files={"file": ("corrupt.png", png_bytes, "image/png")},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Invalid or corrupted image file"
+
+    _run_with_app(app, _check_cv2_error)
+
+
 def test_predict_image_serializes_extractor_access(tmp_path: Path) -> None:
     bundle_path, pts_a, _ = _create_trained_bundle(tmp_path)
     png_bytes = _make_png_bytes()

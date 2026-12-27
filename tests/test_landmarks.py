@@ -112,6 +112,57 @@ def test_augment_rejects_malformed_input():
         augment_landmarks(np.full((21, 3), np.nan, dtype=np.float32), rng=rng)
 
 
+def test_augment_jitter_scales_with_hand_size_and_preserves_wrist():
+    base = np.arange(63, dtype=np.float32).reshape(21, 3) * 0.002
+    offset = np.array([0.05, -0.02, 0.01], dtype=np.float32)
+    small_pts = base + offset
+    large_pts = base * 10.0 + offset
+
+    variants_small = augment_landmarks(
+        small_pts,
+        rng=np.random.default_rng(123),
+        num_jitter=3,
+        max_angle_deg=0.0,
+        jitter_std=0.015,
+    )
+    variants_large = augment_landmarks(
+        large_pts,
+        rng=np.random.default_rng(123),
+        num_jitter=3,
+        max_angle_deg=0.0,
+        jitter_std=0.015,
+    )
+
+    for v_small, v_large in zip(variants_small[2:], variants_large[2:]):
+        np.testing.assert_array_equal(v_small[0], small_pts[0])
+        np.testing.assert_array_equal(v_large[0], large_pts[0])
+        delta_small = v_small - small_pts
+        delta_large = v_large - large_pts
+        assert float(np.linalg.norm(delta_small[1:])) > 0.0
+        np.testing.assert_allclose(delta_large, delta_small * 10.0, rtol=1e-4, atol=1e-6)
+
+    rotated_variants = augment_landmarks(
+        small_pts,
+        rng=np.random.default_rng(7),
+        num_jitter=3,
+        max_angle_deg=15.0,
+        jitter_std=0.015,
+    )
+    for variant in rotated_variants:
+        np.testing.assert_array_equal(variant[0], small_pts[0])
+
+    zero_scale_pts = np.broadcast_to(offset, (NUM_LANDMARKS, 3)).copy()
+    zero_variants = augment_landmarks(
+        zero_scale_pts,
+        rng=np.random.default_rng(9),
+        num_jitter=2,
+        max_angle_deg=15.0,
+        jitter_std=0.015,
+    )
+    for variant in zero_variants:
+        np.testing.assert_array_equal(variant, zero_scale_pts)
+
+
 @pytest.mark.parametrize(
     ("filename", "expected"),
     [

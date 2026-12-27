@@ -42,6 +42,7 @@ _DEFAULT_MODEL_PATH = "models/vsl_model.joblib"
 _DEFAULT_LANDMARKER_PATH = "static/models/hand_landmarker.task"
 _DEFAULT_STATIC_DIR = "static"
 _DEFAULT_THRESHOLD = 0.70
+_MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 def _resolve_env_path(env_name: str, default_value: str) -> Path:
@@ -107,7 +108,13 @@ def create_app(
             raise HTTPException(status_code=400, detail="Uploaded image is empty")
 
         buffer = np.frombuffer(data, dtype=np.uint8)
-        image = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+        try:
+            image = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+        except cv2.error as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid or corrupted image file",
+            ) from exc
         if image is None or image.size == 0:
             raise HTTPException(
                 status_code=400,
@@ -218,7 +225,12 @@ def create_app(
     ) -> PredictImageResponse:
         if predictor is None:
             raise HTTPException(status_code=503, detail="Model is not loaded")
-        data = await file.read()
+        data = await file.read(_MAX_IMAGE_BYTES + 1)
+        if len(data) > _MAX_IMAGE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Uploaded image exceeds 10 MB limit",
+            )
         return await run_in_threadpool(_run_image_inference, data, threshold, predictor)
 
     @application.post("/format-text", response_model=FormatTextResponse)

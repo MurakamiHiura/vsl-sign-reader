@@ -238,3 +238,41 @@ def test_format_vietnamese_text_malformed_or_empty_response_fallback(
     assert res_bad.used_llm is False
     assert res_bad.provider == "fallback"
     assert res_bad.note is not None
+
+
+def test_format_vietnamese_text_null_content_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _run(handler_fn):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler_fn)) as client:
+            return await format_vietnamese_text("XIN CHAO", client=client)
+
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-secret-null")
+
+    def gemini_null_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": None}]}}]},
+        )
+
+    res_gemini = asyncio.run(_run(gemini_null_handler))
+    assert res_gemini.formatted_text == "XIN CHAO"
+    assert res_gemini.used_llm is False
+    assert res_gemini.provider == "fallback"
+    assert res_gemini.note == "Empty LLM response"
+
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("GROQ_API_KEY", "groq-secret-null")
+
+    def groq_null_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": None}}]},
+        )
+
+    res_groq = asyncio.run(_run(groq_null_handler))
+    assert res_groq.formatted_text == "XIN CHAO"
+    assert res_groq.used_llm is False
+    assert res_groq.provider == "fallback"
+    assert res_groq.note == "Empty LLM response"

@@ -125,7 +125,10 @@ def test_featurize_dataset_modes_determinism_and_immutability():
 
 
 def test_grouped_cv_compares_four_models_without_leakage():
-    pts, y, groups = _synthetic_landmark_data()
+    # Use 4 copies per group (192 augmented train rows/fold) so MLP early stopping
+    # does not halt prematurely on a 10-sample validation slice after jitter was
+    # fixed from raw meters to hand-normalized scale.
+    pts, y, groups = _synthetic_landmark_data(copies_per_group=4)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         df, oof = run_grouped_cv(
