@@ -29,6 +29,7 @@ def extract_dataset_landmarks(
     margin: float = 0.20,
     min_confidence: float = 0.5,
     allowed_labels: set[str] | None = None,
+    dedupe_source_id: bool = False,
 ) -> tuple[int, int]:
     """Run HandWorldExtractor on all discovered samples and write landmarks CSV."""
     samples = discover_samples(raw_dir, allowed_labels=allowed_labels)
@@ -37,6 +38,7 @@ def extract_dataset_landmarks(
 
     total_by_label: Counter[str] = Counter()
     detected_by_label: Counter[str] = Counter()
+    seen_sources: set[tuple[str, str]] = set()
     rows: list[dict[str, object]] = []
 
     with HandWorldExtractor(
@@ -44,6 +46,10 @@ def extract_dataset_landmarks(
         min_hand_detection_confidence=min_confidence,
     ) as extractor:
         for sample in samples:
+            source_key = (sample.label, sample.source_id)
+            if dedupe_source_id and source_key in seen_sources:
+                continue
+
             total_by_label[sample.label] += 1
             bgr = read_image_bgr(sample.image_path)
             if bgr is None:
@@ -62,6 +68,8 @@ def extract_dataset_landmarks(
             if points is None:
                 continue
 
+            if dedupe_source_id:
+                seen_sources.add(source_key)
             detected_by_label[sample.label] += 1
             rows.append(landmarks_to_row(sample.label, sample.source_id, points))
 
@@ -76,7 +84,7 @@ def extract_dataset_landmarks(
         rate = (detected / total) * 100.0 if total else 0.0
         print(f"{label:<10} {detected:>9} {total:>8} {rate:>7.1f}%")
 
-    total_all = len(samples)
+    total_all = sum(total_by_label.values())
     detected_all = len(rows)
     overall_rate = (detected_all / total_all) * 100.0 if total_all else 0.0
     print("-" * 39)
@@ -125,6 +133,11 @@ def main() -> None:
         default=None,
         help="Optional subset of class labels to include.",
     )
+    parser.add_argument(
+        "--dedupe-source-id",
+        action="store_true",
+        help="Keep at most one successfully detected sample per (label, source_id).",
+    )
     args = parser.parse_args()
     allowed = set(args.allowed_labels) if args.allowed_labels else None
     extract_dataset_landmarks(
@@ -134,6 +147,7 @@ def main() -> None:
         margin=args.margin,
         min_confidence=args.min_confidence,
         allowed_labels=allowed,
+        dedupe_source_id=args.dedupe_source_id,
     )
 
 
