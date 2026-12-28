@@ -195,6 +195,17 @@ export class WordBuilder {
   }
 
   /**
+   * Replace accumulated text (e.g. manual user edits in textarea) without
+   * breaking active camera hold tracking.
+   * @param {string} text
+   * @returns {string}
+   */
+  setText(text) {
+    this.rawText = typeof text === "string" ? text : "";
+    return this.rawText;
+  }
+
+  /**
    * Return the current accumulated raw text.
    * @returns {string}
    */

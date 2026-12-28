@@ -1052,6 +1052,10 @@ function bindEvents() {
     dom.holdMsValue.textContent = `${holdMs} ms`;
   });
 
+  dom.rawText.addEventListener("input", () => {
+    wordBuilder.setText(dom.rawText.value);
+  });
+
   dom.btnSpace.addEventListener("click", handleSpace);
   dom.btnBackspace.addEventListener("click", handleBackspace);
   dom.btnClear.addEventListener("click", handleClear);

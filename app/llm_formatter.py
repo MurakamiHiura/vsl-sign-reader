@@ -33,12 +33,12 @@ def detect_llm_provider() -> Literal["gemini", "groq", "fallback"]:
     return "fallback"
 
 
-async def _discover_gemini_flash_model(
+async def _discover_gemini_flash_models(
     client: httpx.AsyncClient,
     headers: dict[str, str],
     timeout_s: float,
-) -> str | None:
-    """Query the account's active Gemini models and pick the newest flash text model."""
+) -> list[str]:
+    """Query active Gemini models, prioritizing stable flash-lite/flash variants."""
     response = await client.get(
         f"{_GEMINI_BASE_URL}/models",
         headers=headers,
@@ -62,11 +62,15 @@ async def _discover_gemini_flash_model(
             skip in lower for skip in ("tts", "image", "audio", "embedding", "live")
         ):
             candidates.append(short)
-    if not candidates:
-        return None
-    # Prefer newest non-lite / stable flash variant, falling back to any flash model.
-    candidates.sort(reverse=True)
-    return candidates[0]
+
+    def _rank(name: str) -> tuple[int, int, str]:
+        lower = name.lower()
+        is_stable = 0 if any(tag in lower for tag in ("exp", "preview")) else 1
+        is_lite = 1 if "lite" in lower else 0
+        return (is_stable, is_lite, name)
+
+    candidates.sort(key=_rank, reverse=True)
+    return candidates
 
 
 async def _call_gemini(
@@ -96,14 +100,21 @@ async def _call_gemini(
     }
     url = f"{_GEMINI_BASE_URL}/models/{model}:generateContent"
     response = await client.post(url, json=payload, headers=headers, timeout=timeout_s)
-    if response.status_code == 404 and not configured_model:
-        discovered = await _discover_gemini_flash_model(client, headers, timeout_s)
-        if discovered and discovered != model:
-            _cached_gemini_model = discovered
-            url = f"{_GEMINI_BASE_URL}/models/{discovered}:generateContent"
-            response = await client.post(
+    if response.status_code in (404, 429) and not configured_model:
+        discovered = await _discover_gemini_flash_models(client, headers, timeout_s)
+        for candidate in discovered[:4]:
+            if candidate == model:
+                continue
+            url = f"{_GEMINI_BASE_URL}/models/{candidate}:generateContent"
+            retry = await client.post(
                 url, json=payload, headers=headers, timeout=timeout_s
             )
+            response = retry
+            if retry.is_success:
+                _cached_gemini_model = candidate
+                break
+            if retry.status_code not in (404, 429):
+                break
     response.raise_for_status()
     data = response.json()
     parts = data["candidates"][0]["content"]["parts"]
