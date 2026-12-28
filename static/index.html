@@ -3,19 +3,36 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>VSL Sign Reader — Đọc chữ cái Ngôn ngữ Ký hiệu Việt Nam</title>
+    <title>VSL Sign Reader — Đọc thủ ngữ Việt Nam</title>
     <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
     <link rel="stylesheet" href="/static/style.css" />
   </head>
   <body>
     <div class="app-shell">
       <header class="topbar">
         <div class="brand">
-          <h1 class="brand-title">VSL Sign Reader</h1>
-          <p class="brand-subtitle">
-            Đọc chữ cái Ngôn ngữ Ký hiệu Việt Nam theo thời gian thực
-          </p>
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 11V6a2 2 0 0 0-4 0v4" />
+              <path d="M14 10V4a2 2 0 0 0-4 0v6" />
+              <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
+              <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.9-2.4L3.3 16.8a1.9 1.9 0 0 1 2.7-2.7L8 16" />
+            </svg>
+          </div>
+          <div class="brand-copy">
+            <h1 class="brand-title">VSL Sign Reader</h1>
+            <p class="brand-subtitle">
+              Đọc 39 chữ cái &amp; chữ số Ngôn ngữ Ký hiệu Việt Nam theo thời gian thực
+            </p>
+          </div>
         </div>
+
         <div class="health-badges" aria-live="polite">
           <span id="api-status-badge" class="badge badge-neutral">Đang kết nối...</span>
           <span id="model-info-badge" class="badge badge-neutral">Model: —</span>
@@ -29,26 +46,36 @@
         bàn tay, nhưng chưa thể dự đoán chữ cái cho đến khi hoàn tất huấn luyện.
       </div>
 
-      <main class="main-grid">
-        <section class="card camera-card" aria-label="Khung hình webcam">
+      <main class="studio-grid">
+        <section class="panel camera-panel" aria-label="Khung hình webcam">
           <div class="stage">
             <video id="webcam" playsinline muted autoplay></video>
             <canvas id="overlay" width="1280" height="720"></canvas>
+            <div class="viewfinder-corners" aria-hidden="true">
+              <span></span><span></span><span></span><span></span>
+            </div>
             <div id="camera-placeholder" class="stage-placeholder">
+              <div class="placeholder-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z" />
+                  <circle cx="12" cy="13" r="3" />
+                </svg>
+              </div>
               <p class="placeholder-title">Camera đang tắt</p>
               <p class="placeholder-hint">
-                Nhấn <strong>Bật Camera</strong> để bắt đầu theo dõi bàn tay
+                Bấm <strong>Bật Camera</strong> rồi đưa một bàn tay vào khung hình để đọc ký hiệu
               </p>
             </div>
           </div>
 
-          <div class="camera-controls">
-            <button id="btn-toggle-camera" type="button" class="btn btn-primary">
+          <div class="camera-bar">
+            <button id="btn-toggle-camera" type="button" class="btn btn-primary btn-camera">
               Bật Camera
             </button>
             <div class="telemetry-group">
-              <span class="meta-label">Theo dõi:</span>
+              <span class="meta-label">Theo dõi</span>
               <span id="tracking-mode" class="badge badge-neutral">Chưa bật</span>
+              <span class="telemetry-sep" aria-hidden="true"></span>
               <span id="latency-badge" class="badge badge-mono" title="Độ trễ dự đoán">— ms</span>
             </div>
           </div>
@@ -56,20 +83,24 @@
           <p id="camera-error" class="inline-error" role="alert" hidden></p>
         </section>
 
-        <section class="card prediction-card" aria-label="Kết quả nhận diện trực tiếp">
-          <div class="prediction-hero">
-            <div id="predicted-letter" class="letter-display state-idle" aria-live="polite">
-              –
+        <section class="panel readout-panel" aria-label="Kết quả nhận diện trực tiếp">
+          <div class="readout-band prediction-hero">
+            <div class="specimen-wrap">
+              <span class="eyebrow">Ký hiệu</span>
+              <div id="predicted-letter" class="letter-display state-idle" aria-live="polite">
+                –
+              </div>
             </div>
             <div class="confidence-block">
-              <span class="meta-label">Độ tin cậy</span>
+              <span class="eyebrow">Độ tin cậy</span>
               <strong id="confidence-value" class="confidence-value">0%</strong>
+              <span id="hold-status" class="hold-status">Không thấy bàn tay</span>
             </div>
           </div>
 
-          <div class="hold-section">
+          <div class="readout-band hold-section">
             <div class="hold-header">
-              <span id="hold-status" class="hold-status">Không thấy bàn tay</span>
+              <span class="eyebrow">Giữ ổn định để chốt chữ</span>
               <span id="hold-progress-label" class="hold-percent">0%</span>
             </div>
             <div
@@ -85,14 +116,14 @@
             </div>
           </div>
 
-          <div class="top3-section">
-            <h2 class="section-heading">Top-3 dự đoán</h2>
+          <div class="readout-band top3-section">
+            <h2 class="eyebrow section-heading">Top 3 ứng viên</h2>
             <ul id="top3-list" class="top3-list">
-              <li class="top3-empty">Chưa có dữ liệu dự đoán</li>
+              <li class="top3-empty">Đưa bàn tay vào camera để xem xác suất</li>
             </ul>
           </div>
 
-          <div class="sliders-section">
+          <div class="readout-band sliders-section">
             <div class="slider-row">
               <label for="threshold-slider" class="slider-label">
                 <span>Ngưỡng tin cậy</span>
@@ -110,7 +141,7 @@
 
             <div class="slider-row">
               <label for="hold-ms-slider" class="slider-label">
-                <span>Thời gian giữ (ms)</span>
+                <span>Thời gian giữ chữ</span>
                 <strong id="hold-ms-value" class="mono">800 ms</strong>
               </label>
               <input
@@ -126,21 +157,24 @@
         </section>
       </main>
 
-      <section class="card builder-card" aria-label="Ghép từ và thêm dấu tiếng Việt">
-        <div class="builder-grid">
-          <div class="field-group">
-            <label for="raw-text" class="field-label">Văn bản thô</label>
+      <section class="panel transcript-panel" aria-label="Ghép từ và thêm dấu tiếng Việt">
+        <div class="transcript-grid">
+          <div class="transcript-col">
+            <div class="field-label-row">
+              <label for="raw-text" class="eyebrow field-label">Văn bản thô (có thể gõ hoặc sửa)</label>
+              <span class="field-hint-tag">Đánh vần VSL</span>
+            </div>
             <textarea
               id="raw-text"
               class="text-output text-raw"
               rows="3"
-              placeholder="Chữ cái sau khi giữ ổn định sẽ tự động ghép tại đây (hoặc gõ/sửa trực tiếp)..."
+              placeholder="Chữ cái sau khi giữ ổn định sẽ ghép tại đây, hoặc gõ trực tiếp để thử..."
             ></textarea>
           </div>
 
-          <div class="field-group">
+          <div class="transcript-col transcript-col-formatted">
             <div class="field-label-row">
-              <label for="formatted-text" class="field-label">
+              <label for="formatted-text" class="eyebrow field-label">
                 Tiếng Việt sau khi thêm dấu
               </label>
               <span id="llm-source-badge" class="badge badge-neutral">Chưa định dạng</span>
@@ -150,34 +184,40 @@
               class="text-output text-formatted"
               rows="3"
               readonly
-              placeholder="Nhấn Format Vietnamese để khôi phục dấu tiếng Việt..."
+              placeholder="Bấm Format Vietnamese để khôi phục dấu tiếng Việt..."
             ></textarea>
             <p id="format-note" class="field-note" aria-live="polite"></p>
           </div>
         </div>
 
-        <div class="builder-actions">
-          <div class="button-row">
+        <div class="transcript-toolbar">
+          <div class="toolbar-group">
             <button id="btn-space" type="button" class="btn btn-secondary">Space</button>
             <button id="btn-backspace" type="button" class="btn btn-secondary">
               Backspace
             </button>
-            <button id="btn-clear" type="button" class="btn btn-danger-outline">Clear</button>
+            <button id="btn-clear" type="button" class="btn btn-danger-outline">Xóa hết</button>
+          </div>
+
+          <div class="toolbar-group toolbar-actions-right">
+            <span class="shortcut-hint">
+              Phím tắt <kbd>Space</kbd> · <kbd>Backspace</kbd>
+            </span>
             <button id="btn-format" type="button" class="btn btn-primary">
               Format Vietnamese
             </button>
             <button id="btn-speak" type="button" class="btn btn-accent">
-              Đọc to (Speak)
+              Đọc to
             </button>
           </div>
-          <span class="shortcut-hint">
-            Phím tắt: <kbd>Space</kbd> thêm dấu cách, <kbd>Backspace</kbd> xóa 1 ký tự
-          </span>
         </div>
       </section>
 
-      <details class="card upload-panel">
-        <summary class="upload-summary">Thử nhận diện bằng ảnh tải lên</summary>
+      <details class="panel upload-panel">
+        <summary class="upload-summary">
+          <span>Kiểm thử bằng ảnh tĩnh tải lên</span>
+          <span class="upload-endpoint-tag">POST /predict-image</span>
+        </summary>
         <div class="upload-body">
           <div class="upload-controls">
             <input id="image-upload" type="file" accept="image/*" />
@@ -188,7 +228,7 @@
           <div class="upload-result-grid">
             <img id="upload-preview" class="upload-preview" alt="Xem trước ảnh tải lên" hidden />
             <div id="upload-result" class="upload-result" aria-live="polite">
-              Chọn một ảnh bàn tay để gọi <code>POST /predict-image</code>.
+              Chọn một ảnh bàn tay để kiểm tra trực tiếp qua endpoint <code>POST /predict-image</code>.
             </div>
           </div>
         </div>
