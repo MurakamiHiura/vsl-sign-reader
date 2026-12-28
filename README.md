@@ -1,13 +1,3 @@
----
-title: VSL Live Fingerspelling Reader
-emoji: 🤟
-colorFrom: blue
-colorTo: green
-sdk: docker
-app_port: 7860
-pinned: false
----
-
 # VSL Live Fingerspelling Reader
 
 Đồ án cá nhân môn Trí tuệ nhân tạo với Python. Ứng dụng dùng webcam laptop để đọc 39 ký hiệu tĩnh trong Ngôn ngữ Ký hiệu Việt Nam (29 chữ cái tiếng Việt gồm `Ă, Â, Đ, Ê, Ô, Ơ, Ư` và 10 chữ số `0–9`), ghép dần thành chữ trên màn hình rồi tùy chọn gọi Gemini hoặc Groq thêm dấu tiếng Việt.
@@ -135,17 +125,16 @@ Chạy bộ 113 unit/API test:
 .\.venv\Scripts\python.exe -m pytest -v -W error
 ```
 
-## Deploy lên Hugging Face Spaces
+## Deploy miễn phí lên Render (Docker)
 
-`Dockerfile` dùng `python:3.14-slim`, tự chạy `scripts/setup_assets.py` lúc build, chạy dưới user `UID 1000` và mở cổng `7860`.
+`Dockerfile` dùng `python:3.14-slim`, tự chạy `scripts/setup_assets.py` lúc build, chạy dưới user `UID 1000` và tự lắng nghe theo biến môi trường `PORT` (mặc định `7860`).
 
-1. Tạo Space mới tại https://huggingface.co/new-space với SDK là Docker (Blank), phần cứng CPU basic (Free), chế độ Public.
-2. Push nhánh `main` sang remote của Space:
-   ```powershell
-   git remote add hf https://huggingface.co/spaces/<hf-username>/vsl-sign-reader
-   git push hf main
-   ```
-3. Mở Settings -> Variables and secrets trên Space, thêm `GEMINI_API_KEY` (hoặc `GROQ_API_KEY`) nếu muốn bật thêm dấu online.
+1. Đăng nhập https://render.com bằng tài khoản GitHub (gói Free không cần thẻ tín dụng).
+2. Chọn New -> Web Service, kết nối repo `MurakamiHiura/vsl-sign-reader` (nhánh `main`).
+3. Chọn Language là Docker, Instance Type là Free (512 MB RAM).
+4. Ở mục Environment Variables, thêm `GEMINI_API_KEY` (hoặc `GROQ_API_KEY`) nếu muốn bật thêm dấu tiếng Việt online, rồi bấm Deploy Web Service.
+
+Render cấp sẵn HTTPS cho webcam. Gói Free sẽ ngủ sau 15 phút không có truy cập và mất khoảng 30–50 giây để khởi động lại ở lần mở đầu tiên.
 
 Kiểm tra Docker ở máy trước khi đẩy:
 
