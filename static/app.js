@@ -269,7 +269,7 @@ function setTrackingBadge(mode) {
   }
 }
 
-async function loadHealth() {
+async function loadHealth(attempt = 1) {
   try {
     const res = await fetch("/health", { cache: "no-store" });
     if (!res.ok) {
@@ -306,6 +306,13 @@ async function loadHealth() {
     }
   } catch (err) {
     console.warn("Không thể kiểm tra /health:", err);
+    if (attempt < 3) {
+      setBadge(dom.apiStatusBadge, "Đang kết nối lại API...", "warn");
+      window.setTimeout(() => {
+        void loadHealth(attempt + 1);
+      }, 2000);
+      return;
+    }
     setBadge(dom.apiStatusBadge, "Mất kết nối API", "error");
     setBadge(dom.modelInfoBadge, "Model: —", "neutral");
     setBadge(dom.llmInfoBadge, "LLM: —", "neutral");

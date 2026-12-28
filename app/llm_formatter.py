@@ -38,10 +38,16 @@ async def _call_gemini(
     timeout_s: float,
 ) -> str:
     model = _get_env_trimmed("GEMINI_MODEL") or _DEFAULT_GEMINI_MODEL
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:generateContent"
-    )
+    if api_key.startswith("AQ."):
+        url = (
+            f"https://aiplatform.googleapis.com/v1/publishers/google/models/"
+            f"{model}:generateContent"
+        )
+    else:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent"
+        )
     payload = {
         "contents": [
             {

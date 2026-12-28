@@ -276,3 +276,33 @@ def test_format_vietnamese_text_null_content_falls_back(
     assert res_groq.used_llm is False
     assert res_groq.provider == "fallback"
     assert res_groq.note == "Empty LLM response"
+
+
+def test_format_vietnamese_text_gemini_vertex_express_key_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "AQ.vertex-express-test-key")
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["api_key_header"] = request.headers.get("x-goog-api-key")
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "Xin chào, tôi tên Minh"}]}}]},
+        )
+
+    async def _run() -> object:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await format_vietnamese_text("XIN CHAO TOI TEN MINH", client=client)
+
+    res = asyncio.run(_run())
+    assert captured["url"] == (
+        "https://aiplatform.googleapis.com/v1/publishers/google/models/"
+        "gemini-2.5-flash:generateContent"
+    )
+    assert captured["api_key_header"] == "AQ.vertex-express-test-key"
+    assert res.used_llm is True
+    assert res.provider == "gemini"
+    assert res.formatted_text == "Xin chào, tôi tên Minh"
