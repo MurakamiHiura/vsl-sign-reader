@@ -278,31 +278,51 @@ def test_format_vietnamese_text_null_content_falls_back(
     assert res_groq.note == "Empty LLM response"
 
 
-def test_format_vietnamese_text_gemini_vertex_express_key_route(
+def test_format_vietnamese_text_gemini_auto_discovers_model_on_404(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import app.llm_formatter as llm_mod
+
     _clear_llm_env(monkeypatch)
-    monkeypatch.setenv("GEMINI_API_KEY", "AQ.vertex-express-test-key")
-    captured: dict[str, object] = {}
+    monkeypatch.setattr(llm_mod, "_cached_gemini_model", None)
+    monkeypatch.setenv("GEMINI_API_KEY", "AQ.studio-test-key")
+    seen_urls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        captured["url"] = str(request.url)
-        captured["api_key_header"] = request.headers.get("x-goog-api-key")
-        return httpx.Response(
-            200,
-            json={"candidates": [{"content": {"parts": [{"text": "Xin chào, tôi tên Minh"}]}}]},
-        )
+        url = str(request.url)
+        seen_urls.append(url)
+        if request.method == "GET" and url.endswith("/v1beta/models"):
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "name": "models/gemini-3.5-flash-lite",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/gemini-3.5-flash-tts",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                    ]
+                },
+            )
+        if "gemini-2.5-flash:generateContent" in url:
+            return httpx.Response(404, json={"error": {"message": "Not found"}})
+        if "gemini-3.5-flash-lite:generateContent" in url:
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "Xin chào, tôi tên Minh"}]}}]},
+            )
+        return httpx.Response(500)
 
     async def _run() -> object:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             return await format_vietnamese_text("XIN CHAO TOI TEN MINH", client=client)
 
     res = asyncio.run(_run())
-    assert captured["url"] == (
-        "https://aiplatform.googleapis.com/v1/publishers/google/models/"
-        "gemini-2.5-flash:generateContent"
-    )
-    assert captured["api_key_header"] == "AQ.vertex-express-test-key"
     assert res.used_llm is True
     assert res.provider == "gemini"
     assert res.formatted_text == "Xin chào, tôi tên Minh"
+    assert any("gemini-3.5-flash-lite:generateContent" in u for u in seen_urls)
+    assert llm_mod._cached_gemini_model == "gemini-3.5-flash-lite"

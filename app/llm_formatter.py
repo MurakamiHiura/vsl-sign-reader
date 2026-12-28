@@ -16,6 +16,8 @@ VIETNAMESE_PROMPT = (
 
 _DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 _DEFAULT_GROQ_MODEL = "llama-3.1-8b-instant"
+_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+_cached_gemini_model: str | None = None
 
 
 def _get_env_trimmed(name: str) -> str:
@@ -31,23 +33,51 @@ def detect_llm_provider() -> Literal["gemini", "groq", "fallback"]:
     return "fallback"
 
 
+async def _discover_gemini_flash_model(
+    client: httpx.AsyncClient,
+    headers: dict[str, str],
+    timeout_s: float,
+) -> str | None:
+    """Query the account's active Gemini models and pick the newest flash text model."""
+    response = await client.get(
+        f"{_GEMINI_BASE_URL}/models",
+        headers=headers,
+        timeout=timeout_s,
+    )
+    response.raise_for_status()
+    models = response.json().get("models", [])
+    candidates: list[str] = []
+    for entry in models:
+        if not isinstance(entry, dict):
+            continue
+        methods = entry.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        name = str(entry.get("name", ""))
+        if not name.startswith("models/"):
+            continue
+        short = name.removeprefix("models/")
+        lower = short.lower()
+        if "gemini" in lower and "flash" in lower and not any(
+            skip in lower for skip in ("tts", "image", "audio", "embedding", "live")
+        ):
+            candidates.append(short)
+    if not candidates:
+        return None
+    # Prefer newest non-lite / stable flash variant, falling back to any flash model.
+    candidates.sort(reverse=True)
+    return candidates[0]
+
+
 async def _call_gemini(
     client: httpx.AsyncClient,
     text: str,
     api_key: str,
     timeout_s: float,
 ) -> str:
-    model = _get_env_trimmed("GEMINI_MODEL") or _DEFAULT_GEMINI_MODEL
-    if api_key.startswith("AQ."):
-        url = (
-            f"https://aiplatform.googleapis.com/v1/publishers/google/models/"
-            f"{model}:generateContent"
-        )
-    else:
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent"
-        )
+    global _cached_gemini_model
+    configured_model = _get_env_trimmed("GEMINI_MODEL")
+    model = configured_model or _cached_gemini_model or _DEFAULT_GEMINI_MODEL
     payload = {
         "contents": [
             {
@@ -64,7 +94,16 @@ async def _call_gemini(
         "x-goog-api-key": api_key,
         "Content-Type": "application/json",
     }
+    url = f"{_GEMINI_BASE_URL}/models/{model}:generateContent"
     response = await client.post(url, json=payload, headers=headers, timeout=timeout_s)
+    if response.status_code == 404 and not configured_model:
+        discovered = await _discover_gemini_flash_model(client, headers, timeout_s)
+        if discovered and discovered != model:
+            _cached_gemini_model = discovered
+            url = f"{_GEMINI_BASE_URL}/models/{discovered}:generateContent"
+            response = await client.post(
+                url, json=payload, headers=headers, timeout=timeout_s
+            )
     response.raise_for_status()
     data = response.json()
     parts = data["candidates"][0]["content"]["parts"]
