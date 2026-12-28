@@ -297,7 +297,7 @@ async function loadHealth(attempt = 1) {
       setBadge(dom.apiStatusBadge, "API sẵn sàng", "ok");
       const name = data.model_name || "unknown";
       const count = Number.isFinite(data.num_classes) ? data.num_classes : 0;
-      setBadge(dom.modelInfoBadge, `${name} · ${count} lớp`, "ok");
+      setBadge(dom.modelInfoBadge, `${name} (${count} lớp)`, "ok");
     } else {
       state.modelLoaded = false;
       dom.modelWarning.hidden = false;
@@ -314,8 +314,8 @@ async function loadHealth(attempt = 1) {
       return;
     }
     setBadge(dom.apiStatusBadge, "Mất kết nối API", "error");
-    setBadge(dom.modelInfoBadge, "Model: —", "neutral");
-    setBadge(dom.llmInfoBadge, "LLM: —", "neutral");
+    setBadge(dom.modelInfoBadge, "Chưa rõ model", "neutral");
+    setBadge(dom.llmInfoBadge, "Chưa rõ LLM", "neutral");
   }
 }
 
@@ -898,7 +898,7 @@ async function handleFormatVietnamese() {
       "Không gọi được /format-text; đang giữ nguyên văn bản thô.";
   } finally {
     dom.btnFormat.disabled = false;
-    dom.btnFormat.textContent = "Format Vietnamese";
+    dom.btnFormat.textContent = "Thêm dấu tiếng Việt";
   }
 }
 
@@ -1021,7 +1021,7 @@ async function handleImagePredict() {
 
 function shouldIgnoreShortcut(event) {
   if (event.ctrlKey || event.metaKey || event.altKey) return true;
-  const blockedTags = new Set(["INPUT", "TEXTAREA", "SELECT", "BUTTON"]);
+  const blockedTags = new Set(["INPUT", "TEXTAREA", "SELECT", "BUTTON", "SUMMARY"]);
 
   for (const el of [document.activeElement, event.target]) {
     if (!el || typeof el !== "object") continue;

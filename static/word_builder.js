@@ -104,7 +104,7 @@ export class WordBuilder {
           committedLetter: null,
           candidate: null,
           progress: 0,
-          statusText: "Đã chốt — đổi chữ hoặc hạ tay",
+          statusText: "Đã chốt, đổi chữ hoặc hạ tay",
           rawText: this.rawText,
         };
       }
