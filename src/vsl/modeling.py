@@ -1,4 +1,17 @@
-"""Grouped CV training, 4-model comparison, 3-stage ablation, and bundle export."""
+"""Grouped CV training, 4-model comparison, 3-stage ablation, and bundle export.
+
+Big picture:
+    This is the core Machine Learning engine of the project. Given extracted
+    3D hand landmarks (each hand = 21 joints x 3 coordinates), this module:
+      1. Builds 4 different scikit-learn classifiers (KNN, RandomForest, SVM-RBF, MLP).
+      2. Evaluates all 4 fairly using **Grouped Cross-Validation** so images from
+         the same original photo/video never appear in both train and validation.
+      3. Runs a 3-stage **Ablation Study** (`raw` -> `normalized` -> `normalized_augmented`)
+         to prove our preprocessing and augmentation genuinely improve accuracy.
+      4. Tunes the **confidence threshold** (when to accept a letter vs. say "uncertain").
+      5. Saves the winning trained model into `models/vsl_model.joblib` and
+         human-readable metadata into `models/labels.json`.
+"""
 
 from __future__ import annotations
 
@@ -30,8 +43,13 @@ from vsl.landmarks import (
     raw_landmarks_vector,
 )
 
+# Tag stored inside the saved model file so we always know which feature math was used.
 FEATURE_VERSION = "world_wrist_l2_v1"
+
+# Candidate confidence thresholds evaluated when choosing the default rejection gate.
 THRESHOLDS: tuple[float, ...] = (0.50, 0.60, 0.70, 0.80, 0.90)
+
+# The 3 feature modes compared in our ablation study.
 FeatureMode = Literal["raw", "normalized", "normalized_augmented"]
 ABLATION_MODES: tuple[FeatureMode, ...] = (
     "raw",
@@ -41,7 +59,27 @@ ABLATION_MODES: tuple[FeatureMode, ...] = (
 
 
 def build_candidate_models(random_state: int = 42) -> dict[str, BaseEstimator]:
-    """Return the 4 candidate classifiers specified for VSL fingerspelling."""
+    """Create the 4 candidate machine-learning models we benchmark against each other.
+
+    Models compared:
+        - `knn`: K-Nearest Neighbors (k=5, distance-weighted) — classifies a hand
+          by finding the 5 most similar hands in training data.
+        - `random_forest`: Ensemble of 200 decision trees voting together.
+        - `svm_rbf`: Support Vector Machine with RBF kernel + probability calibration.
+        - `mlp`: Multi-Layer Perceptron neural network (2 hidden layers: 128 -> 64
+          neurons) with early stopping to prevent overfitting.
+
+    Note on `Pipeline([("scaler", StandardScaler()), ("clf", ...)])`:
+        KNN, SVM, and MLP work best when every feature column has mean 0 and
+        standard deviation 1. Putting `StandardScaler` inside a `Pipeline`
+        guarantees the scaler is fit ONLY on the training fold (zero data leakage).
+
+    Args:
+        random_state: Fixed seed so every run produces reproducible scores.
+
+    Returns:
+        Dictionary mapping model name -> unfitted scikit-learn estimator.
+    """
     return {
         "knn": Pipeline(
             [
@@ -57,7 +95,8 @@ def build_candidate_models(random_state: int = 42) -> dict[str, BaseEstimator]:
             [
                 ("scaler", StandardScaler()),
                 # scikit-learn 1.10 deprecates SVC(probability=True) (removed in 1.11);
-                # CalibratedClassifierCV(..., ensemble=False) is the official replacement.
+                # CalibratedClassifierCV(..., ensemble=False) is the official replacement
+                # that outputs calibrated class probabilities via predict_proba().
                 (
                     "clf",
                     CalibratedClassifierCV(
@@ -89,6 +128,7 @@ def build_candidate_models(random_state: int = 42) -> dict[str, BaseEstimator]:
 
 
 def _validate_points_array(points: np.ndarray) -> np.ndarray:
+    """Verify a batch of landmarks has shape `(N, 21, 3)` and cast to float32."""
     arr = np.asarray(points, dtype=np.float32)
     if arr.ndim != 3 or arr.shape[1:] != (NUM_LANDMARKS, 3):
         raise ValueError(
@@ -103,7 +143,23 @@ def featurize_dataset(
     mode: FeatureMode,
     rng: np.random.Generator | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Convert (N, 21, 3) landmarks into feature matrix X and aligned labels y."""
+    """Turn raw `(N, 21, 3)` landmarks into a 2D feature matrix `X` and label array `y`.
+
+    Three modes:
+        - `"raw"`: Flatten coordinates directly without normalization (shape `(N, 63)`).
+        - `"normalized"`: Wrist-center + L2-scale each hand (shape `(N, 63)`).
+        - `"normalized_augmented"`: Generate 4 variants per hand (original, mirrored,
+          2 rotated+jittered) and normalize every variant (shape `(4*N, 63)`).
+
+    Args:
+        points: Landmark tensor of shape `(N, 21, 3)`.
+        labels: 1D array of `N` class labels.
+        mode: Which feature pipeline to apply.
+        rng: Optional random generator used only for `"normalized_augmented"`.
+
+    Returns:
+        `(X, y)` where `X` has shape `(M, 63)` and `y` has length `M`.
+    """
     if mode not in ABLATION_MODES:
         raise ValueError(f"Unsupported feature mode: {mode!r}. Expected one of {ABLATION_MODES}")
 
@@ -128,6 +184,7 @@ def featurize_dataset(
         features = [normalize_landmarks(pt) for pt in pts_arr]
         return np.stack(features).astype(np.float32, copy=False), labels_arr.copy()
 
+    # "normalized_augmented": expand each sample into 4 realistic hand variants.
     generator = rng if rng is not None else np.random.default_rng(42)
     features = []
     out_labels = []
@@ -142,6 +199,7 @@ def featurize_dataset(
 
 
 def _can_stratify_mlp_validation(y: np.ndarray, validation_fraction: float) -> bool:
+    """Check if `y` has enough samples per class for MLP's internal 10% early-stopping split."""
     _, counts = np.unique(y, return_counts=True)
     n_classes = len(counts)
     n_samples = len(y)
@@ -157,7 +215,15 @@ def _fit_estimator(
     X_train: np.ndarray,
     y_train: np.ndarray,
 ) -> BaseEstimator:
-    """Fit estimator, safely adapting MLP early_stopping and SVC calibration cv on tiny folds."""
+    """Clone and train an estimator safely, even on very small test datasets.
+
+    Why this helper exists:
+        On small datasets (such as unit tests with 10 samples), MLP's
+        `early_stopping=True` or `CalibratedClassifierCV`'s default 5-fold
+        calibration can crash if a class has fewer than 5 samples. This helper
+        automatically adjusts those parameters only when the fold is tiny, while
+        keeping full behavior on the real 3,204-sample dataset.
+    """
     est = clone(estimator)
     _, class_counts = np.unique(y_train, return_counts=True)
     min_class_count = int(np.min(class_counts)) if len(class_counts) > 0 else 0
@@ -192,6 +258,7 @@ def _fit_estimator(
     try:
         est.fit(X_train, y_train)
     except ValueError as exc:
+        # Fallback if MLP's internal stratified split still fails on an edge-case fold.
         msg = str(exc).lower()
         split_error = (
             "least populated class" in msg
@@ -221,12 +288,14 @@ def _splits_are_valid(
     labels: np.ndarray,
     source_ids: np.ndarray,
 ) -> bool:
+    """Verify every cross-validation fold has no empty sides and zero source_id overlap."""
     if not splits:
         return False
     multi_class = len(np.unique(labels)) >= 2
     for train_idx, val_idx in splits:
         if len(train_idx) == 0 or len(val_idx) == 0:
             return False
+        # Strict leakage check: no source_id can appear in both train and validation.
         if not set(source_ids[train_idx]).isdisjoint(set(source_ids[val_idx])):
             return False
         if multi_class and len(np.unique(labels[train_idx])) < 2:
@@ -240,7 +309,14 @@ def _make_group_splits(
     n_splits: int = 5,
     random_state: int = 42,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Create reproducible grouped CV splits with StratifiedGroupKFold -> GroupKFold fallback."""
+    """Build reproducible grouped cross-validation splits with zero data leakage.
+
+    How it works:
+        First tries `StratifiedGroupKFold`, which balances class counts across
+        all 5 folds while keeping all frames/copies with the same `source_id`
+        strictly in one fold. If a tiny dataset cannot be stratified, falls back
+        to standard `GroupKFold`.
+    """
     if n_splits < 2:
         raise ValueError(f"n_splits must be at least 2, got {n_splits}")
 
@@ -286,9 +362,22 @@ def _evaluate_models_on_splits(
     mode: FeatureMode,
     random_state: int,
 ) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
+    """Train and score each model across every CV fold, collecting out-of-fold probabilities.
+
+    Key anti-leakage rule:
+        Augmentation (`normalized_augmented`) is applied ONLY to `train_idx`.
+        Validation samples (`val_idx`) are evaluated cleanly with `normalized`
+        (or `raw` when `mode == "raw"`), never augmented.
+
+    Returns:
+        - `scores_df`: Table sorted best-first by `macro_f1`, then `accuracy`.
+        - `oof_probs`: Dict mapping `model_name -> (N, num_classes)` out-of-fold
+          probability matrix (every row was predicted by a fold that never saw it).
+    """
     classes = [str(c) for c in sorted(np.unique(labels))]
     class_to_idx = {cls: idx for idx, cls in enumerate(classes)}
     n_samples = len(labels)
+    # Never augment validation samples; only normalize them.
     val_mode: FeatureMode = "raw" if mode == "raw" else "normalized"
 
     oof_probs: dict[str, np.ndarray] = {
@@ -297,6 +386,7 @@ def _evaluate_models_on_splits(
     }
 
     for fold_idx, (train_idx, val_idx) in enumerate(splits):
+        # Give each fold its own deterministic random stream for augmentation.
         fold_rng = np.random.default_rng(random_state + fold_idx)
         X_train, y_train = featurize_dataset(
             points[train_idx], labels[train_idx], mode=mode, rng=fold_rng
@@ -308,11 +398,13 @@ def _evaluate_models_on_splits(
         for model_name, template in models.items():
             est = _fit_estimator(template, X_train, y_train)
             fold_probs = est.predict_proba(X_val)
+            # Align fold probability columns to the global sorted `classes` order.
             aligned = np.zeros((len(val_idx), len(classes)), dtype=np.float64)
             for col_idx, cls in enumerate(est.classes_):
                 aligned[:, class_to_idx[str(cls)]] = fold_probs[:, col_idx]
             oof_probs[model_name][val_idx] = aligned
 
+    # Compute overall Accuracy and Macro-F1 from the combined out-of-fold predictions.
     rows: list[dict[str, object]] = []
     for model_name in models:
         probs = oof_probs[model_name]
@@ -334,6 +426,7 @@ def _evaluate_models_on_splits(
             }
         )
 
+    # Sort models so row 0 is always the winner (highest Macro-F1).
     scores_df = (
         pd.DataFrame(rows, columns=["model", "accuracy", "macro_f1"])
         .sort_values(
@@ -350,6 +443,7 @@ def _validate_cv_inputs(
     labels: np.ndarray,
     source_ids: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Validate that `points`, `labels`, and `source_ids` are non-empty and aligned."""
     pts_arr = _validate_points_array(points)
     labels_arr = np.asarray(labels, dtype=str)
     groups_arr = np.asarray(source_ids, dtype=str)
@@ -372,7 +466,19 @@ def run_grouped_cv(
     n_splits: int = 5,
     random_state: int = 42,
 ) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
-    """Run leak-free grouped CV comparing all 4 candidate models."""
+    """Run leak-free 5-fold grouped cross-validation comparing all 4 candidate models.
+
+    Args:
+        points: Landmark tensor of shape `(N, 21, 3)`.
+        labels: 1D array of class labels.
+        source_ids: 1D array of source group IDs (prevents photo/video leakage).
+        mode: Feature mode (`"raw"`, `"normalized"`, or `"normalized_augmented"`).
+        n_splits: Number of CV folds (default: 5).
+        random_state: Random seed for reproducibility.
+
+    Returns:
+        `(scores_df, oof_probs)` ranking KNN, RandomForest, SVM-RBF, and MLP.
+    """
     if mode not in ABLATION_MODES:
         raise ValueError(f"Unsupported feature mode: {mode!r}. Expected one of {ABLATION_MODES}")
 
@@ -394,7 +500,16 @@ def run_ablation_cv(
     n_splits: int = 5,
     random_state: int = 42,
 ) -> pd.DataFrame:
-    """Evaluate raw, normalized, and normalized_augmented modes on shared group splits."""
+    """Compare `raw`, `normalized`, and `normalized_augmented` on the exact same folds.
+
+    Why this matters:
+        This is our scientific ablation study. By keeping the model (`mlp`) and
+        the 5 folds identical and only changing the preprocessing step, we measure
+        the exact accuracy gain from wrist+scale normalization and augmentation.
+
+    Returns:
+        DataFrame with columns `["mode", "model", "accuracy", "macro_f1"]`.
+    """
     candidates = build_candidate_models(random_state=random_state)
     if model_name not in candidates:
         raise ValueError(
@@ -436,7 +551,12 @@ def fit_full_model(
     mode: FeatureMode,
     random_state: int = 42,
 ) -> BaseEstimator:
-    """Fit a fresh instance of model_name on the full dataset using the requested mode."""
+    """Train the winning model on 100% of the training dataset for production export.
+
+    After cross-validation has selected the best model (`mlp`) and measured honest
+    metrics, we train one final model on all available training data so the live
+    web app gets maximum accuracy.
+    """
     candidates = build_candidate_models(random_state=random_state)
     if model_name not in candidates:
         raise ValueError(
@@ -457,7 +577,19 @@ def compute_threshold_curve(
     classes: list[str],
     thresholds: Sequence[float] = THRESHOLDS,
 ) -> pd.DataFrame:
-    """Compute acceptance/abstention and accuracy metrics across confidence thresholds."""
+    """Measure the trade-off between accuracy and "uncertain" abstention at each threshold.
+
+    Plain-English explanation:
+        When the model's top probability is below `threshold`, the app refuses to
+        guess and displays "?" (uncertain) instead of typing a wrong letter.
+        Higher threshold -> fewer mistakes on accepted letters, but more "?" abstentions.
+
+    Columns computed for each threshold (0.50, 0.60, 0.70, 0.80, 0.90):
+        - `accepted_rate`: Fraction of hands where confidence >= threshold.
+        - `abstention_rate`: Fraction rejected as "uncertain" (`1 - accepted_rate`).
+        - `accepted_accuracy`: Accuracy among only the accepted predictions.
+        - `overall_accuracy`: Correct AND accepted divided by total samples.
+    """
     y_arr = np.asarray(y_true, dtype=str)
     probs_arr = np.asarray(probs, dtype=np.float64)
     classes_arr = np.asarray([str(c) for c in classes], dtype=str)
@@ -517,7 +649,14 @@ def select_default_threshold(
     curve_df: pd.DataFrame,
     fallback: float = 0.70,
 ) -> float:
-    """Choose threshold with accepted_rate >= 0.70 maximizing accepted_accuracy (tie -> higher)."""
+    """Automatically pick the best default confidence threshold from the CV curve.
+
+    Rule:
+        Among all thresholds that still accept at least 70% of hands
+        (`accepted_rate >= 0.70`), pick the one with the highest `accepted_accuracy`
+        (breaking ties in favor of the higher threshold). If none reach 70%,
+        fall back to `0.70`.
+    """
     required = {"threshold", "accepted_rate", "accepted_accuracy"}
     missing = required - set(curve_df.columns)
     if missing:
@@ -543,7 +682,15 @@ def save_model_bundle(
     default_threshold: float,
     cv_macro_f1: float,
 ) -> None:
-    """Export production model bundle (.joblib) and human-readable labels.json."""
+    """Save the trained model + metadata to disk for the FastAPI backend to load.
+
+    Writes two files:
+        1. `bundle_path` (`models/vsl_model.joblib`): Binary joblib file containing
+           the fitted scikit-learn model plus metadata (classes, threshold, versions).
+        2. `labels_path` (`models/labels.json`): Human-readable JSON summary so
+           anyone (or other scripts) can inspect the model's classes and metrics
+           without unpickling Python objects.
+    """
     bundle_p = Path(bundle_path)
     labels_p = Path(labels_path)
     bundle_p.parent.mkdir(parents=True, exist_ok=True)
