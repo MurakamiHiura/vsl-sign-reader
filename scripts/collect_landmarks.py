@@ -1,4 +1,15 @@
-"""Interactive webcam tool to collect held-out VSL 3D world landmarks to CSV."""
+"""Interactive webcam tool to collect held-out VSL 3D world landmarks to CSV.
+
+Big picture:
+    Want to collect your own real-world laptop test set (or extra training
+    samples) without saving raw webcam photos? Run this script to open an OpenCV
+    camera window, hold each sign in front of the camera, and press:
+      - `c`: capture 1 sample
+      - `r`: start auto-capturing every 0.25s until `samples_per_class` is reached
+      - `x`: stop auto-capture
+      - `n` / `p`: move to the next / previous sign label
+      - `q`: save all collected 3D landmarks to CSV and quit
+"""
 
 from __future__ import annotations
 
@@ -24,10 +35,12 @@ DEFAULT_VSL_LABELS: tuple[str, ...] = (
     "A", "B", "C", "D", "Đ", "E", "G", "H", "I", "K", "L", "M",
     "N", "O", "P", "Q", "R", "S", "T", "U", "V", "X", "Y",
 )
+# Wait 0.25 seconds between automatic captures so frames vary slightly.
 AUTO_CAPTURE_INTERVAL_S = 0.25
 
 
 def _dedupe_labels(raw_labels: list[str]) -> list[str]:
+    """Uppercase, trim, and remove duplicate class names while preserving order."""
     seen: set[str] = set()
     cleaned: list[str] = []
     for item in raw_labels:
@@ -43,7 +56,7 @@ def resolve_labels(
     labels_arg: str | None = None,
     labels_json: Path | None = None,
 ) -> list[str]:
-    """Resolve target class labels from --labels, --labels-json, or VSL fallback."""
+    """Decide which sign labels to collect: `--labels` > `--labels-json` > default 23 VSL letters."""
     if labels_arg is not None:
         parsed = _dedupe_labels(labels_arg.split(","))
         if not parsed:
@@ -66,7 +79,7 @@ def resolve_labels(
 
 
 def _display_label(label: str) -> str:
-    """Return an ASCII-safe representation for OpenCV's Hershey font."""
+    """Convert non-ASCII Vietnamese letters (like `Đ`) into ASCII for OpenCV's built-in font."""
     if label == "Đ":
         return "DD (D-stroke)"
     if label.isascii():
@@ -75,6 +88,7 @@ def _display_label(label: str) -> str:
 
 
 def _load_existing_rows(output_csv: Path) -> list[dict[str, object]]:
+    """Reload previously saved rows when running with `--append` to continue a session."""
     points, labels, source_ids = load_landmarks_csv(output_csv)
     return [
         landmarks_to_row(str(lbl), str(src), pt)
@@ -94,6 +108,7 @@ def _draw_overlay(
     auto_capture: bool,
     status_msg: str,
 ) -> None:
+    """Draw the top HUD banner (current label, sample count, hand status) and bottom key guide."""
     height, width = frame.shape[:2]
     cv2.rectangle(frame, (0, 0), (width, 108), (18, 24, 32), -1)
 
@@ -161,7 +176,16 @@ def collect_landmarks(
     min_confidence: float = 0.5,
     append: bool = False,
 ) -> int:
-    """Capture webcam hand_world_landmarks per class and save them to CSV."""
+    """Open the webcam loop, capture 21x3 landmarks per class, and write them to CSV.
+
+    Note:
+        Landmarks are extracted from the UNFLIPPED camera frame (matching how
+        MediaPipe works in production), while the preview window is mirrored
+        (`cv2.flip(frame, 1)`) so moving your hand feels natural like a mirror.
+
+    Returns:
+        Number of newly captured rows added during this session.
+    """
     if not labels:
         raise ValueError("labels must be non-empty.")
     if samples_per_class < 1:
@@ -224,6 +248,7 @@ def collect_landmarks(
                 hand_detected = pts is not None
                 now = time.monotonic()
 
+                # In auto-capture mode, record one sample every 0.25s while a hand is visible.
                 if auto_capture:
                     if counts[current_label] >= samples_per_class:
                         auto_capture = False
@@ -261,6 +286,7 @@ def collect_landmarks(
                 )
                 cv2.imshow(window_name, display)
 
+                # Poll keyboard shortcuts (`q`, `c`, `r`, `x`, `n`, `p`).
                 key = cv2.waitKey(1) & 0xFF
                 if key == ord("q"):
                     break
@@ -327,6 +353,7 @@ def collect_landmarks(
 
 
 def main() -> None:
+    """Command-line entry point (`python scripts/collect_landmarks.py`)."""
     parser = argparse.ArgumentParser(
         description="Collect held-out VSL 3D hand_world_landmarks from laptop webcam."
     )

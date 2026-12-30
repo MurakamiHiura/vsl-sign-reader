@@ -1,4 +1,12 @@
-"""Audit raw VSL dataset class counts and generate a visual pose reference grid."""
+"""Audit raw VSL dataset class counts and generate a visual pose reference grid.
+
+Big picture:
+    Before training an AI model, you should ALWAYS inspect your data!
+    This script scans a raw dataset (YOLO or class-folder), prints a table of
+    how many images exist for each sign, flags underrepresented classes (<20
+    images), and generates `reports/pose_reference.png` showing 1 example photo
+    per sign so you can visually verify every class label matches the right pose.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +19,7 @@ from pathlib import Path
 import cv2
 import matplotlib
 
+# Use non-interactive "Agg" backend so saving PNGs works on headless servers/CI.
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
@@ -23,6 +32,7 @@ from vsl.landmarks import square_pad_crop
 
 
 def _load_sample_rgb(sample: LabeledSample, margin: float = 0.20) -> object | None:
+    """Load one sample as an RGB image, cropping to its YOLO hand box if present."""
     bgr = read_image_bgr(sample.image_path)
     if bgr is None:
         return None
@@ -42,7 +52,17 @@ def audit_dataset(
     min_samples_warn: int = 20,
     allowed_labels: set[str] | None = None,
 ) -> dict[str, int]:
-    """Print class statistics, warn on underrepresented classes, and save pose grid."""
+    """Print per-class counts, warn on tiny classes, and save `pose_reference.png`.
+
+    Args:
+        raw_dir: Path to raw VSL dataset directory.
+        out_grid: Destination PNG path for the visual pose reference sheet.
+        min_samples_warn: Print a warning for classes with fewer images than this.
+        allowed_labels: Optional subset of labels to audit.
+
+    Returns:
+        Dictionary mapping each label -> number of discovered images.
+    """
     samples = discover_samples(raw_dir, allowed_labels=allowed_labels)
     if not samples:
         raise ValueError(f"No labeled samples found in {raw_dir}")
@@ -71,6 +91,7 @@ def audit_dataset(
             + ", ".join(low_count_labels)
         )
 
+    # Render a grid (up to 6 columns wide) with 1 readable sample image per class.
     cols = min(6, max(1, len(sorted_labels)))
     rows = math.ceil(len(sorted_labels) / cols)
     fig, axes = plt.subplots(rows, cols, figsize=(cols * 2.6, rows * 2.8))
@@ -90,6 +111,7 @@ def audit_dataset(
         ax.set_title(f"{label} (n={counts[label]})", fontsize=10)
         ax.axis("off")
 
+    # Hide unused trailing cells in the bottom row.
     for ax in axes_flat[len(sorted_labels) :]:
         ax.axis("off")
 
@@ -103,6 +125,7 @@ def audit_dataset(
 
 
 def main() -> None:
+    """Command-line entry point (`python scripts/audit_dataset.py --raw-dir ...`)."""
     parser = argparse.ArgumentParser(
         description="Audit VSL dataset class counts and generate pose_reference.png."
     )

@@ -1,4 +1,15 @@
-"""Download offline MediaPipe HandLandmarker weights and JS/WASM vendor assets."""
+"""Download offline MediaPipe HandLandmarker weights and JS/WASM vendor assets.
+
+Big picture:
+    Running this script once fetches:
+      1. `static/models/hand_landmarker.task` — Google's pre-trained 21-joint hand
+         tracker used by both the browser and the server's `/predict-image` route.
+      2. `static/vendor/mediapipe/*` — the JavaScript & WebAssembly engine that
+         runs MediaPipe locally inside the browser with zero internet required.
+
+    Because these binary files are large (~15 MB), they are gitignored and
+    downloaded automatically during setup (locally or inside `Dockerfile`).
+"""
 
 from __future__ import annotations
 
@@ -7,12 +18,15 @@ from pathlib import Path
 
 import httpx
 
+# Official Google Storage URL for the float16 MediaPipe HandLandmarker bundle.
 HAND_LANDMARKER_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
     "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
 )
+# Sanity check: a real .task model is ~7.5 MB; anything < 1 MB is considered corrupt.
 MIN_TASK_SIZE_BYTES = 1_000_000
 
+# Pinned @mediapipe/tasks-vision version matching `static/app.js`.
 TASKS_VISION_VERSION = "0.10.21"
 TASKS_VISION_BASE_URL = (
     f"https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@{TASKS_VISION_VERSION}"
@@ -27,7 +41,13 @@ VENDOR_FILES = (
 
 
 def download_file(url: str, dest: Path) -> Path:
-    """Download ``url`` to ``dest`` following redirects via a temporary file."""
+    """Stream-download `url` to `dest` atomically using a `.part` temporary file.
+
+    Why we write to `.part` first and rename at the end:
+        If the download is interrupted halfway (e.g. Wi-Fi drops or Ctrl+C),
+        the partial file is deleted cleanly instead of leaving a corrupted file
+        that would confuse future runs.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest.with_suffix(f"{dest.suffix}.part")
 
@@ -48,7 +68,17 @@ def download_file(url: str, dest: Path) -> Path:
 
 
 def setup_assets(project_root: Path | None = None, force: bool = False) -> list[Path]:
-    """Ensure local MediaPipe `.task` model and `@mediapipe/tasks-vision` assets exist."""
+    """Ensure the MediaPipe `.task` model and all browser JS/WASM files exist locally.
+
+    Skips files that are already present unless `force=True` is passed.
+
+    Args:
+        project_root: Root directory of the repo (defaults to parent of `scripts/`).
+        force: If True, re-download every file even if it already exists.
+
+    Returns:
+        List of all verified/downloaded file paths.
+    """
     root = (project_root or Path(__file__).resolve().parent.parent).resolve()
     downloaded_or_verified: list[Path] = []
 
@@ -77,6 +107,7 @@ def setup_assets(project_root: Path | None = None, force: bool = False) -> list[
 
 
 def main() -> None:
+    """Command-line entry point (`python scripts/setup_assets.py [--force]`)."""
     parser = argparse.ArgumentParser(
         description="Download offline MediaPipe task model and JS/WASM assets."
     )

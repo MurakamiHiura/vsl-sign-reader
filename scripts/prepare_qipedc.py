@@ -1,4 +1,16 @@
-"""Prepare static VSL alphabet + digit frame dataset from the Kaggle QIPEDC video archive."""
+"""Prepare static VSL alphabet + digit frame dataset from the Kaggle QIPEDC video archive.
+
+Big picture:
+    The Kaggle QIPEDC dataset contains studio `.mp4` videos of Vietnamese Sign
+    Language across 3 regional dialects (B = Bắc/North, N = Nam/South, T = Trung/Central),
+    including 23 base letters, 6 accented vowels (Ă, Â, Ê, Ô, Ơ, Ư), and 10 digits (0–9).
+
+    Because our classifier recognizes static hand shapes (fingerspelling), this
+    script reads `Dataset/Labels/label.csv`, filters for those 39 static signs,
+    and extracts 20 evenly spaced frames from the steady middle 30%–70% of each
+    video (ignoring the beginning/end where the signer is raising or lowering
+    their hand), saving them into clean class folders `data/raw/qipedc_vsl/<LABEL>/`.
+"""
 
 from __future__ import annotations
 
@@ -11,11 +23,13 @@ import cv2
 import numpy as np
 import pandas as pd
 
+# Make `src/vsl` importable when running this script directly.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+# The 39 static VSL classes supported by this project: 23 + 6 + 10 = 39.
 BASE_23_LETTERS = [
     "a", "b", "c", "d", "đ", "e", "g", "h", "i", "k", "l", "m",
     "n", "o", "p", "q", "r", "s", "t", "u", "v", "x", "y",
@@ -23,11 +37,18 @@ BASE_23_LETTERS = [
 ACCENTED_6_VOWELS = ["ă", "â", "ê", "ô", "ơ", "ư"]
 DIGITS_10 = [str(d) for d in range(10)]
 
+# Matches regional suffixes at the end of QIPEDC filenames (e.g. `D0001B.mp4`).
 REGION_SUFFIX_RE = re.compile(r"([BNT])\.mp4$", re.IGNORECASE)
 
 
 def canonicalize_qipedc_label(raw_label: str) -> str | None:
-    """Map QIPEDC label.csv entries to clean uppercase VSL letter/digit labels."""
+    """Map raw QIPEDC `label.csv` text to a clean uppercase VSL class, or `None` to skip.
+
+    Example:
+        `"0 (số không)"` -> `"0"`
+        `"đ"`            -> `"Đ"`
+        `"xin chào"`     -> `None` (dynamic word, not a static letter/digit)
+    """
     text = str(raw_label).strip().lower()
     if text == "0 (số không)":
         return "0"
@@ -39,13 +60,13 @@ def canonicalize_qipedc_label(raw_label: str) -> str | None:
 
 
 def extract_region(video_name: str) -> str:
-    """Return 'B', 'N', 'T', or 'ALL' (region-independent video)."""
+    """Read the regional dialect tag (`'B'`, `'N'`, `'T'`, or `'ALL'`) from a video filename."""
     match = REGION_SUFFIX_RE.search(video_name.strip())
     return match.group(1).upper() if match else "ALL"
 
 
 def save_image_bgr(path: Path, image: np.ndarray) -> None:
-    """Write a BGR image safely on Windows paths containing Vietnamese characters."""
+    """Save an OpenCV BGR image safely even when folder names contain Vietnamese accents."""
     path.parent.mkdir(parents=True, exist_ok=True)
     ok, buf = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
     if not ok:
@@ -63,7 +84,21 @@ def prepare_qipedc_frames(
     start_ratio: float = 0.30,
     end_ratio: float = 0.70,
 ) -> dict[str, int]:
-    """Extract steady middle-window frames from QIPEDC alphabet/digit videos."""
+    """Extract steady middle-window video frames into `out_dir/<LABEL>/*.jpg`.
+
+    Args:
+        archive_dir: Folder containing extracted Kaggle QIPEDC (`Dataset/Labels`, `Dataset/Videos`).
+        out_dir: Output folder-per-class image directory.
+        include_digits: Whether to include digits `0–9`.
+        include_accented: Whether to include `Ă, Â, Ê, Ô, Ơ, Ư`.
+        region: Dialect filter (`"all"`, `"B"`, `"N"`, or `"T"`).
+        frames_per_video: Number of frames sampled per video (default: 20).
+        start_ratio: Start of steady hold window as fraction of video length (0.30 = 30%).
+        end_ratio: End of steady hold window as fraction of video length (0.70 = 70%).
+
+    Returns:
+        Dictionary mapping each class label -> total frames saved.
+    """
     label_csv = archive_dir / "Dataset" / "Labels" / "label.csv"
     videos_dir = archive_dir / "Dataset" / "Videos"
     if not label_csv.exists():
@@ -82,6 +117,7 @@ def prepare_qipedc_frames(
     df = df[df["canonical"].isin(allowed)].copy()
     df["region"] = df["VIDEO"].astype(str).map(extract_region)
 
+    # Optionally keep only one regional dialect (falling back to any available video if absent).
     region_norm = region.strip().upper()
     if region_norm != "ALL":
         selected_rows = []
@@ -95,6 +131,7 @@ def prepare_qipedc_frames(
     counts: dict[str, int] = {}
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    # Open each video and sample evenly spaced frame indices between start_ratio and end_ratio.
     for _, row in df.sort_values(["canonical", "VIDEO"]).iterrows():
         label = str(row["canonical"])
         video_name = str(row["VIDEO"]).strip()
@@ -137,6 +174,7 @@ def prepare_qipedc_frames(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Define and parse CLI flags for `scripts/prepare_qipedc.py`."""
     parser = argparse.ArgumentParser(
         description="Extract static VSL alphabet & digit frames from Kaggle QIPEDC archive."
     )
@@ -180,6 +218,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point returning exit code 0 on success."""
     args = parse_args(argv)
     prepare_qipedc_frames(
         archive_dir=args.archive_dir,

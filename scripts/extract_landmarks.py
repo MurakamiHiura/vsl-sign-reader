@@ -1,4 +1,12 @@
-"""Extract 3D MediaPipe hand_world_landmarks from a raw VSL image dataset to CSV."""
+"""Extract 3D MediaPipe hand_world_landmarks from a raw VSL image dataset to CSV.
+
+Big picture:
+    Our classifier does NOT train directly on raw RGB pixels (which are huge
+    and sensitive to lighting/backgrounds). Instead, this script runs MediaPipe
+    HandLandmarker over every image in a raw dataset to turn each photo into
+    a compact row of 63 numbers (21 3D hand joints: x0..z20), and writes the
+    result to a lightweight CSV file (`data/processed/*.csv`) for fast training.
+"""
 
 from __future__ import annotations
 
@@ -31,7 +39,20 @@ def extract_dataset_landmarks(
     allowed_labels: set[str] | None = None,
     dedupe_source_id: bool = False,
 ) -> tuple[int, int]:
-    """Run HandWorldExtractor on all discovered samples and write landmarks CSV."""
+    """Run MediaPipe on every discovered image and save detected 3D landmarks to CSV.
+
+    Step-by-step:
+        1. Discover all labeled images in `raw_dir` (YOLO or class-folder).
+        2. For YOLO datasets, crop around the hand box with 20% margin & square pad.
+        3. Run `HandWorldExtractor.extract_from_bgr()` to get `(21, 3)` coordinates.
+        4. If `--dedupe-source-id` is enabled (useful for Roboflow exports that
+           contain multiple augmented copies per photo), keep at most one detected
+           sample per `(label, source_id)` so one photo doesn't get over-counted.
+        5. Save all valid rows to `out_csv` and print a detection-rate summary table.
+
+    Returns:
+        `(detected_all, total_all)` counts of hands successfully extracted vs. scanned.
+    """
     samples = discover_samples(raw_dir, allowed_labels=allowed_labels)
     if not samples:
         raise ValueError(f"No labeled samples found in {raw_dir}")
@@ -94,6 +115,7 @@ def extract_dataset_landmarks(
 
 
 def main() -> None:
+    """Command-line entry point (`python scripts/extract_landmarks.py --raw-dir ...`)."""
     parser = argparse.ArgumentParser(
         description="Extract 21x3 MediaPipe hand_world_landmarks from raw VSL dataset."
     )

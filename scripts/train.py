@@ -1,4 +1,21 @@
-"""Train and compare 4 VSL classifiers with grouped CV, ablation, and bundle export."""
+"""Train and compare 4 VSL classifiers with grouped CV, ablation, and bundle export.
+
+Big picture:
+    This is the main training CLI script (`python scripts/train.py`).
+    Given one or more extracted landmark CSVs (e.g., QIPEDC + Roboflow = 3,204
+    samples across 39 VSL classes), it runs the complete scientific training pipeline:
+      1. Compare 4 models (KNN, RandomForest, SVM-RBF, MLP) via leak-free 5-fold
+         grouped cross-validation -> saves `reports/cv_model_comparison.csv`.
+      2. Pick the winning model (highest Macro-F1 -> `mlp`) and run the 3-stage
+         ablation (`raw` -> `normalized` -> `normalized_augmented`) -> saves
+         `reports/cv_ablation.csv`.
+      3. Sweep confidence thresholds (0.50..0.90) on out-of-fold probabilities
+         to pick the best `default_threshold` -> saves `reports/cv_threshold_curve.csv`.
+      4. Fit the winning model on 100% of the training data and export:
+         - `models/vsl_model.joblib` (production classifier loaded by FastAPI)
+         - `models/labels.json` (human-readable class list & metadata)
+         - `models/ablation_models.joblib` (all 3 ablation modes for held-out testing)
+"""
 
 from __future__ import annotations
 
@@ -31,7 +48,12 @@ def load_training_data(
     train_csv: Path,
     extra_train_csvs: Sequence[Path] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Load and concatenate primary and optional extra training landmark CSV files."""
+    """Load and merge the primary training CSV plus any `--extra-train-csv` datasets.
+
+    Example:
+        Combining Kaggle QIPEDC (`qipedc_landmarks.csv`) with Roboflow HCMUT
+        (`roboflow_landmarks.csv`) into one `(points, labels, source_ids)` dataset.
+    """
     csv_paths = [Path(train_csv)]
     if extra_train_csvs:
         csv_paths.extend(Path(p) for p in extra_train_csvs)
@@ -66,7 +88,19 @@ def train_pipeline(
     n_splits: int = 5,
     random_state: int = 42,
 ) -> dict[str, object]:
-    """Run grouped CV model comparison, winner ablation, threshold tuning, and export."""
+    """Execute the full training, comparison, ablation, threshold-tuning, and export flow.
+
+    Args:
+        train_csv: Primary landmark CSV path.
+        models_dir: Output folder for `.joblib` bundles and `labels.json`.
+        reports_dir: Output folder for CV report CSV tables.
+        extra_train_csvs: Optional additional landmark CSVs to concatenate.
+        n_splits: Number of grouped cross-validation folds (default: 5).
+        random_state: Random seed for reproducible training.
+
+    Returns:
+        Summary dictionary with winner model name, metrics, threshold, and output paths.
+    """
     points, labels, source_ids = load_training_data(train_csv, extra_train_csvs)
     classes = [str(c) for c in sorted(np.unique(labels))]
     if len(classes) < 2:
@@ -77,6 +111,7 @@ def train_pipeline(
     models_out.mkdir(parents=True, exist_ok=True)
     reports_out.mkdir(parents=True, exist_ok=True)
 
+    # Step 1: Benchmark KNN, RandomForest, SVM-RBF, and MLP on the same 5 group folds.
     cv_comparison_df, oof_probs = run_grouped_cv(
         points,
         labels,
@@ -89,6 +124,7 @@ def train_pipeline(
     winner_name = str(winner_row["model"])
     winner_cv_f1 = float(winner_row["macro_f1"])
 
+    # Step 2: Run 3-stage ablation (raw -> normalized -> normalized_augmented) on the winner.
     cv_ablation_df = run_ablation_cv(
         points,
         labels,
@@ -98,6 +134,7 @@ def train_pipeline(
         random_state=random_state,
     )
 
+    # Step 3: Tune the confidence rejection threshold using out-of-fold probabilities.
     threshold_curve_df = compute_threshold_curve(
         labels,
         oof_probs[winner_name],
@@ -106,6 +143,7 @@ def train_pipeline(
     )
     default_threshold = select_default_threshold(threshold_curve_df, fallback=0.70)
 
+    # Step 4: Train final full-dataset models (all 3 ablation modes + production winner).
     ablation_models = {
         mode: fit_full_model(
             points,
@@ -118,6 +156,7 @@ def train_pipeline(
     }
     best_model = ablation_models["normalized_augmented"]
 
+    # Step 5: Write model bundles and CSV reports to disk.
     bundle_path = models_out / "vsl_model.joblib"
     labels_path = models_out / "labels.json"
     ablation_bundle_path = models_out / "ablation_models.joblib"
@@ -175,6 +214,7 @@ def train_pipeline(
 
 
 def main() -> None:
+    """Command-line entry point (`python scripts/train.py --train-csv ...`)."""
     parser = argparse.ArgumentParser(
         description="Train VSL landmark classifiers with leak-free grouped CV."
     )
