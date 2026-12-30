@@ -1,4 +1,19 @@
-"""Resilient async Vietnamese diacritic restoration via Gemini or Groq REST APIs."""
+"""Resilient async Vietnamese diacritic restoration via Gemini or Groq REST APIs.
+
+Big picture:
+    Fingerspelling signs letter-by-letter produces unaccented text like:
+        "XIN CHAO TOI TEN MINH"
+    When the user clicks "Thêm dấu tiếng Việt", `POST /format-text` calls this
+    module to send that raw text to an LLM (Google Gemini first, or Groq if no
+    Gemini key is set) and get back natural Vietnamese:
+        "Xin chào, tôi tên Minh."
+
+    Resilience guarantee:
+        This feature is designed to NEVER crash the app. If no API key is set,
+        if the internet is offline, or if the LLM times out (8s) or hits rate
+        limits, it safely falls back to returning the original raw text with an
+        informative status note.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +24,8 @@ import httpx
 
 from app.schemas import FormatTextResponse
 
+# Instruction sent to the LLM: restore Vietnamese tone/diacritic marks only,
+# fix minor typos, and return ONLY the corrected sentence (no extra chatter).
 VIETNAMESE_PROMPT = (
     "Khôi phục dấu tiếng Việt và sửa lỗi đánh vần nhẹ cho chuỗi chữ cái thủ ngữ sau. "
     "Không thêm ý mới, không giải thích, chỉ trả về duy nhất câu tiếng Việt đã sửa."
@@ -17,15 +34,24 @@ VIETNAMESE_PROMPT = (
 _DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 _DEFAULT_GROQ_MODEL = "llama-3.1-8b-instant"
 _GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+# Remembers the first working auto-discovered Gemini model so we don't re-query
+# `/v1beta/models` on every single button click.
 _cached_gemini_model: str | None = None
 
 
 def _get_env_trimmed(name: str) -> str:
+    """Read an environment variable and strip surrounding spaces (empty string if unset)."""
     return os.getenv(name, "").strip()
 
 
 def detect_llm_provider() -> Literal["gemini", "groq", "fallback"]:
-    """Select the active LLM provider based on configured API key env vars."""
+    """Decide which LLM service is active based on environment variables.
+
+    Priority order:
+        1. `GEMINI_API_KEY` -> `"gemini"`
+        2. `GROQ_API_KEY`   -> `"groq"`
+        3. Neither set      -> `"fallback"` (offline-safe raw-text passthrough)
+    """
     if _get_env_trimmed("GEMINI_API_KEY"):
         return "gemini"
     if _get_env_trimmed("GROQ_API_KEY"):
@@ -38,7 +64,15 @@ async def _discover_gemini_flash_models(
     headers: dict[str, str],
     timeout_s: float,
 ) -> list[str]:
-    """Query active Gemini models, prioritizing stable flash-lite/flash variants."""
+    """Ask Google's `/v1beta/models` API for currently active text Flash models.
+
+    Why this exists:
+        Google periodically retires older Gemini model IDs (returning HTTP 404)
+        or rate-limits one specific Flash model (HTTP 429). If the default model
+        fails, we automatically list live models, filter out non-text variants
+        (TTS/image/audio/embedding/live), and rank stable `flash-lite` -> `flash`
+        models first.
+    """
     response = await client.get(
         f"{_GEMINI_BASE_URL}/models",
         headers=headers,
@@ -64,6 +98,7 @@ async def _discover_gemini_flash_models(
             candidates.append(short)
 
     def _rank(name: str) -> tuple[int, int, str]:
+        """Sort key: prefer stable over preview/exp, and flash-lite for higher free quota."""
         lower = name.lower()
         is_stable = 0 if any(tag in lower for tag in ("exp", "preview")) else 1
         is_lite = 1 if "lite" in lower else 0
@@ -79,6 +114,17 @@ async def _call_gemini(
     api_key: str,
     timeout_s: float,
 ) -> str:
+    """Call Google Gemini REST API to restore Vietnamese diacritics.
+
+    Steps:
+        1. Build the JSON payload with `temperature=0.1` (low randomness so it
+           stays faithful to the user's words).
+        2. Send the API key securely inside the `x-goog-api-key` HTTP header.
+        3. If the model returns 404 (retired) or 429 (quota limit) and the user
+           did not pin `GEMINI_MODEL`, auto-discover up to 4 active Flash models
+           and cache the first one that succeeds.
+        4. Extract and join the returned text parts.
+    """
     global _cached_gemini_model
     configured_model = _get_env_trimmed("GEMINI_MODEL")
     model = configured_model or _cached_gemini_model or _DEFAULT_GEMINI_MODEL
@@ -131,6 +177,7 @@ async def _call_groq(
     api_key: str,
     timeout_s: float,
 ) -> str:
+    """Call Groq's OpenAI-compatible Chat Completions API as a secondary provider."""
     model = _get_env_trimmed("GROQ_MODEL") or _DEFAULT_GROQ_MODEL
     url = "https://api.groq.com/openai/v1/chat/completions"
     payload = {
@@ -159,7 +206,16 @@ async def format_vietnamese_text(
     timeout_s: float = 8.0,
     client: httpx.AsyncClient | None = None,
 ) -> FormatTextResponse:
-    """Restore Vietnamese diacritics safely, falling back cleanly on any failure."""
+    """Public entry point: restore Vietnamese diacritics with guaranteed safe fallback.
+
+    Args:
+        raw_text: Raw fingerspelled text (e.g. `"XIN CHAO"`).
+        timeout_s: Maximum seconds to wait for the external LLM API (default: 8s).
+        client: Optional shared/mock `httpx.AsyncClient` (used in unit tests).
+
+    Returns:
+        `FormatTextResponse` — always succeeds (never raises an unhandled exception).
+    """
     cleaned = raw_text.strip()
     if not cleaned:
         return FormatTextResponse(
@@ -181,6 +237,7 @@ async def format_vietnamese_text(
         )
 
     async def _invoke(active_client: httpx.AsyncClient) -> str:
+        """Dispatch to the selected provider using the provided async HTTP client."""
         if provider == "gemini":
             return await _call_gemini(
                 active_client,
@@ -195,6 +252,8 @@ async def format_vietnamese_text(
             timeout_s,
         )
 
+    # Catch every possible network, timeout, HTTP status, or JSON parsing error
+    # and degrade gracefully to returning the original text.
     try:
         if client is not None:
             formatted = await _invoke(client)

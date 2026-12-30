@@ -1,14 +1,38 @@
+/**
+ * Main frontend controller for the VSL Sign Reader web interface.
+ *
+ * Big picture (how live webcam reading works end-to-end):
+ *   1. On page load, `loadHealth()` calls `GET /health` to check whether the
+ *      trained model and Gemini/Groq LLM are ready, updating the top status badges.
+ *   2. When the user clicks "Bật Camera", `startCamera()` requests the webcam
+ *      (front camera on phones via `facingMode: "user"`) and loads MediaPipe
+ *      HandLandmarker in 3 resilient tiers:
+ *        - Tier 1 ("local"): offline files in `/static/vendor/mediapipe/`
+ *        - Tier 2 ("cdn"): public jsDelivr + Google Storage CDN
+ *        - Tier 3 ("snapshot"): sends JPEG frames to server `POST /predict-image`
+ *   3. Every animation frame (`tickFrame`), MediaPipe finds the 21 hand joints,
+ *      `drawMirroredFrameAndSkeleton()` draws the mirrored selfie feed + green
+ *      hand skeleton, and `sendLandmarksPrediction()` posts the 21x3 3D world
+ *      landmarks to `POST /predict` (~6–7 times/second).
+ *   4. `wordBuilder.update(...)` turns steady holds into committed letters in
+ *      the "Văn bản thô" box.
+ *   5. Clicking "Thêm dấu tiếng Việt" calls `POST /format-text`; clicking
+ *      "Đọc to" uses the browser's built-in Vietnamese Web Speech API.
+ */
 import { WordBuilder } from "./word_builder.js";
 
-const PREDICT_INTERVAL_MS = 150;
-const SNAPSHOT_INTERVAL_MS = 350;
-const SNAPSHOT_MAX_WIDTH = 640;
-const COMMIT_FLASH_MS = 450;
+// Throttle limits so we don't flood the backend with unnecessary HTTP requests.
+const PREDICT_INTERVAL_MS = 150;   // Send landmarks to /predict at most every 150 ms
+const SNAPSHOT_INTERVAL_MS = 350;  // Send JPEG snapshots to /predict-image every 350 ms
+const SNAPSHOT_MAX_WIDTH = 640;    // Resize fallback snapshots to keep uploads small
+const COMMIT_FLASH_MS = 450;       // Briefly highlight a newly committed letter in green
 
+// Tier 1 (Offline-first): local MediaPipe assets downloaded by scripts/setup_assets.py
 const LOCAL_BUNDLE_URL = "/static/vendor/mediapipe/vision_bundle.mjs";
 const LOCAL_WASM_URL = "/static/vendor/mediapipe/wasm";
 const LOCAL_MODEL_URL = "/static/models/hand_landmarker.task";
 
+// Tier 2 (Online fallback): public CDN URLs if local assets were not downloaded
 const CDN_BUNDLE_URL =
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs";
 const CDN_WASM_URL =
@@ -16,7 +40,7 @@ const CDN_WASM_URL =
 const CDN_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
 
-// Standard 21-edge MediaPipe HandLandmarker skeleton connections.
+// Standard 21-edge MediaPipe HandLandmarker skeleton connections (pairs of joint IDs 0..20).
 const HAND_CONNECTIONS = [
   [0, 1],
   [1, 2],
@@ -41,8 +65,11 @@ const HAND_CONNECTIONS = [
   [19, 20],
 ];
 
+// Joint indices for the 5 fingertips (thumb=4, index=8, middle=12, ring=16, pinky=20),
+// drawn in cyan so finger poses stand out clearly on the canvas overlay.
 const FINGERTIP_INDICES = new Set([4, 8, 12, 16, 20]);
 
+// Cache references to every interactive HTML element once at startup.
 const dom = {
   apiStatusBadge: document.getElementById("api-status-badge"),
   modelInfoBadge: document.getElementById("model-info-badge"),
@@ -87,16 +114,20 @@ const dom = {
   uploadResult: document.getElementById("upload-result"),
 };
 
+// 2D drawing context for the visible camera canvas, plus an offscreen canvas
+// used only when compressing frames in "Server Snapshot" fallback mode.
 const ctx = dom.canvas.getContext("2d");
 const snapshotCanvas = document.createElement("canvas");
 const snapshotCtx = snapshotCanvas.getContext("2d");
 
+// Instantiate the Hold-to-Commit state machine from word_builder.js.
 const wordBuilder = new WordBuilder({
   holdMs: Number(dom.holdMsSlider.value) || 800,
   rearmNoHandMs: 400,
   sameLetterCooldownMs: 1200,
 });
 
+// Centralized mutable runtime state for the camera session and API calls.
 const state = {
   threshold: Number(dom.thresholdSlider.value) || 0.7,
   modelLoaded: true,
@@ -104,7 +135,7 @@ const state = {
   running: false,
   starting: false,
   rafId: null,
-  sessionEpoch: 0,
+  sessionEpoch: 0, // Incremented on start/stop to ignore stale responses from old sessions
 
   handLandmarker: null,
   trackingMode: "none", // "none" | "local" | "cdn" | "snapshot"
@@ -112,7 +143,7 @@ const state = {
   lastVideoTimestampMs: -1,
   lastLandmarks2d: null,
   handCurrentlyDetected: false,
-  handEpoch: 0,
+  handEpoch: 0, // Incremented whenever the hand disappears to discard late API replies
 
   inFlight: false,
   lastRequestMs: 0,
@@ -123,6 +154,9 @@ const state = {
   latestPrediction: createEmptyPrediction(),
 };
 
+/**
+ * Return a blank "no hand detected" prediction object used for resets.
+ */
 function createEmptyPrediction() {
   return {
     handDetected: false,
@@ -134,23 +168,35 @@ function createEmptyPrediction() {
   };
 }
 
+/**
+ * Update a status pill's text and color theme (`neutral`, `ok`, `warn`, `error`).
+ */
 function setBadge(el, text, variant = "neutral") {
   el.textContent = text;
   el.className = `badge badge-${variant}`;
 }
 
+/**
+ * Convert backend LLM provider codes (`"gemini"`, `"groq"`, `"fallback"`) into display labels.
+ */
 function formatProviderLabel(provider) {
   if (provider === "gemini") return "Gemini";
   if (provider === "groq") return "Groq";
   return "Fallback";
 }
 
+/**
+ * Format a probability in [0, 1] as a whole percentage string (e.g. `0.918` -> `"92%"`).
+ */
 function formatPercent(value) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return "0%";
   return `${Math.round(Math.max(0, Math.min(1, numeric)) * 100)}%`;
 }
 
+/**
+ * Clamp and apply a new confidence threshold to both `state` and the slider UI.
+ */
 function setThreshold(value) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return;
@@ -160,12 +206,19 @@ function setThreshold(value) {
   dom.thresholdValue.textContent = clamped.toFixed(2);
 }
 
+/**
+ * Write `text` into the editable raw-text textarea only when it actually changed
+ * (avoids resetting the user's typing cursor position on every animation frame).
+ */
 function syncRawTextDisplay(text) {
   if (dom.rawText.value !== text) {
     dom.rawText.value = text;
   }
 }
 
+/**
+ * Render the Top-3 candidate bars (letter + horizontal fill bar + percentage).
+ */
 function renderTop3(top3) {
   dom.top3List.textContent = "";
   if (!Array.isArray(top3) || top3.length === 0) {
@@ -202,6 +255,10 @@ function renderTop3(top3) {
   }
 }
 
+/**
+ * Refresh the entire right-hand readout panel (big letter box, confidence %,
+ * Hold-to-Commit progress bar, status line, raw text, Top-3 list, and latency).
+ */
 function renderPredictionUI(prediction, wbState, nowMs) {
   const isFlashing = nowMs < state.commitFlashUntilMs;
 
@@ -247,6 +304,9 @@ function renderPredictionUI(prediction, wbState, nowMs) {
   }
 }
 
+/**
+ * Show or hide the inline red error message directly below the camera panel.
+ */
 function showCameraError(message) {
   if (!message) {
     dom.cameraError.hidden = true;
@@ -257,6 +317,9 @@ function showCameraError(message) {
   dom.cameraError.hidden = false;
 }
 
+/**
+ * Update the "Theo dõi" badge to show which MediaPipe tracking tier is active.
+ */
 function setTrackingBadge(mode) {
   if (mode === "local") {
     setBadge(dom.trackingMode, "MediaPipe cục bộ", "ok");
@@ -269,6 +332,10 @@ function setTrackingBadge(mode) {
   }
 }
 
+/**
+ * Poll `GET /health` at startup (with up to 3 automatic retries for cold starts)
+ * to populate API, Model, LLM badges and sync the model's default threshold.
+ */
 async function loadHealth(attempt = 1) {
   try {
     const res = await fetch("/health", { cache: "no-store" });
@@ -319,6 +386,10 @@ async function loadHealth(attempt = 1) {
   }
 }
 
+/**
+ * Dynamically import MediaPipe Tasks Vision and initialize a HandLandmarker
+ * in VIDEO mode, trying GPU acceleration first and falling back to CPU.
+ */
 async function createLandmarkerWithSource(bundleUrl, wasmUrl, modelUrl) {
   const mp = await import(bundleUrl);
   const absoluteWasmUrl = wasmUrl.startsWith("http")
@@ -354,6 +425,12 @@ async function createLandmarkerWithSource(bundleUrl, wasmUrl, modelUrl) {
   throw lastError ?? new Error("Không thể khởi tạo HandLandmarker");
 }
 
+/**
+ * Select the best available hand-tracking backend once per page session:
+ *   1. Offline local MediaPipe (`/static/vendor/mediapipe`)
+ *   2. Public MediaPipe CDN
+ *   3. Server Snapshot fallback (`POST /predict-image`)
+ */
 async function ensureTrackingMode() {
   if (state.trackingMode !== "none") {
     return;
@@ -392,6 +469,11 @@ async function ensureTrackingMode() {
   setTrackingBadge("snapshot");
 }
 
+/**
+ * Draw the horizontally mirrored webcam frame plus the 21-joint hand skeleton.
+ * Color coding: amber = wrist (joint 0), cyan = 5 fingertips, white = knuckles,
+ * green lines = finger bones.
+ */
 function drawMirroredFrameAndSkeleton(landmarks2d) {
   const width = dom.canvas.width;
   const height = dom.canvas.height;
@@ -412,6 +494,7 @@ function drawMirroredFrameAndSkeleton(landmarks2d) {
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
+    // Draw dark outline first so green skeleton lines remain readable over bright backgrounds.
     ctx.strokeStyle = "rgba(15, 23, 42, 0.72)";
     ctx.lineWidth = 6;
     ctx.beginPath();
@@ -434,6 +517,7 @@ function drawMirroredFrameAndSkeleton(landmarks2d) {
     }
     ctx.stroke();
 
+    // Draw circular markers at each of the 21 detected hand joints.
     for (let i = 0; i < landmarks2d.length; i += 1) {
       const pt = landmarks2d[i];
       const x = pt.x * width;
@@ -454,6 +538,9 @@ function drawMirroredFrameAndSkeleton(landmarks2d) {
   ctx.restore();
 }
 
+/**
+ * Check if an HTTP 503 error detail specifically means the classifier `.joblib` is missing.
+ */
 function isClassifierUnavailableDetail(detail) {
   return (
     typeof detail === "string" &&
@@ -461,6 +548,9 @@ function isClassifierUnavailableDetail(detail) {
   );
 }
 
+/**
+ * Reset `state.latestPrediction` to uncertain (e.g. after a transient network error).
+ */
 function resetLatestPredictionUncertain(handDetected) {
   state.latestPrediction = {
     handDetected,
@@ -472,6 +562,9 @@ function resetLatestPredictionUncertain(handDetected) {
   };
 }
 
+/**
+ * Switch the UI into "no model loaded" warning mode so we stop polling `/predict`.
+ */
 function handleModelUnavailable() {
   state.modelLoaded = false;
   dom.modelWarning.hidden = false;
@@ -480,6 +573,11 @@ function handleModelUnavailable() {
   resetLatestPredictionUncertain(state.handCurrentlyDetected);
 }
 
+/**
+ * Send 21x3 MediaPipe world landmarks to `POST /predict` (throttled to ~150 ms).
+ * Uses `epoch` and `handEpoch` guards to discard stale replies if the camera
+ * stopped or the hand left the frame while the HTTP request was in flight.
+ */
 async function sendLandmarksPrediction(worldLandmarks, epoch, handEpoch, nowMs) {
   if (state.inFlight || !state.modelLoaded) return;
   if (nowMs - state.lastRequestMs < PREDICT_INTERVAL_MS) return;
@@ -550,6 +648,10 @@ async function sendLandmarksPrediction(worldLandmarks, epoch, handEpoch, nowMs) 
   }
 }
 
+/**
+ * Capture the current webcam frame into a compressed JPEG Blob (max width 640 px).
+ * Used only in Tier 3 ("Server Snapshot") when in-browser MediaPipe cannot load.
+ */
 function captureSnapshotBlob() {
   return new Promise((resolve) => {
     const vw = dom.video.videoWidth;
@@ -572,6 +674,10 @@ function captureSnapshotBlob() {
   });
 }
 
+/**
+ * Tier-3 fallback: upload a JPEG snapshot of the webcam frame to `POST /predict-image`
+ * every 350 ms when browser-side MediaPipe WASM is unavailable.
+ */
 async function sendSnapshotPrediction(epoch, nowMs) {
   if (state.inFlight || !state.modelLoaded) return;
   if (nowMs - state.lastRequestMs < SNAPSHOT_INTERVAL_MS) return;
@@ -647,6 +753,13 @@ async function sendSnapshotPrediction(epoch, nowMs) {
   }
 }
 
+/**
+ * Main `requestAnimationFrame` loop running while the camera is active:
+ *   1. Match canvas resolution to the live video stream.
+ *   2. Run MediaPipe `detectForVideo()` on each new video frame (or snapshot fallback).
+ *   3. Draw the mirrored frame and 21-point hand skeleton onto `<canvas>`.
+ *   4. Advance the Hold-to-Commit `wordBuilder` state machine and update the UI.
+ */
 function tickFrame(epoch) {
   if (!state.running || epoch !== state.sessionEpoch) return;
 
@@ -664,6 +777,7 @@ function tickFrame(epoch) {
     if (state.handLandmarker && state.trackingMode !== "snapshot") {
       if (dom.video.currentTime !== state.lastVideoTime) {
         state.lastVideoTime = dom.video.currentTime;
+        // MediaPipe VIDEO mode requires strictly increasing timestamps in ms.
         const tsMs = Math.max(nowMs, state.lastVideoTimestampMs + 1);
         state.lastVideoTimestampMs = tsMs;
 
@@ -712,6 +826,7 @@ function tickFrame(epoch) {
     drawMirroredFrameAndSkeleton(state.lastLandmarks2d);
   }
 
+  // Feed the latest classification result into Hold-to-Commit and render the UI.
   const wbState = state.modelLoaded
     ? wordBuilder.update({
         letter: state.latestPrediction.letter,
@@ -736,6 +851,10 @@ function tickFrame(epoch) {
   state.rafId = window.requestAnimationFrame(() => tickFrame(epoch));
 }
 
+/**
+ * Request webcam permission (preferring the front/selfie camera on mobile),
+ * load MediaPipe tracking, and start the live `tickFrame` animation loop.
+ */
 async function startCamera() {
   if (state.running || state.starting) return;
   showCameraError("");
@@ -805,6 +924,10 @@ async function startCamera() {
   }
 }
 
+/**
+ * Stop the animation loop, release all webcam tracks (turns off camera LED),
+ * clear the canvas, and reset the readout panel back to idle.
+ */
 function stopCamera() {
   state.sessionEpoch += 1;
   state.running = false;
@@ -843,14 +966,17 @@ function stopCamera() {
   renderPredictionUI(state.latestPrediction, idleState, 0);
 }
 
+/** Append a space to the raw text box. */
 function handleSpace() {
   syncRawTextDisplay(wordBuilder.appendSpace());
 }
 
+/** Delete the last character from the raw text box. */
 function handleBackspace() {
   syncRawTextDisplay(wordBuilder.backspace());
 }
 
+/** Clear both raw and formatted text boxes and reset LLM status badge. */
 function handleClear() {
   syncRawTextDisplay(wordBuilder.clear());
   dom.formattedText.value = "";
@@ -858,6 +984,10 @@ function handleClear() {
   setBadge(dom.llmSourceBadge, "Chưa định dạng", "neutral");
 }
 
+/**
+ * Send the accumulated raw text to `POST /format-text` so Gemini/Groq restores
+ * Vietnamese diacritics, displaying the result and provider badge cleanly.
+ */
 async function handleFormatVietnamese() {
   const rawText = wordBuilder.getText();
   if (!rawText.trim()) {
@@ -902,6 +1032,10 @@ async function handleFormatVietnamese() {
   }
 }
 
+/**
+ * Read the formatted Vietnamese text (or raw text if unformatted) aloud using
+ * the browser's built-in Web Speech API (`speechSynthesis`, `vi-VN` voice).
+ */
 function handleSpeak() {
   const textToSpeak =
     dom.formattedText.value.trim() || wordBuilder.getText().trim();
@@ -930,6 +1064,7 @@ function handleSpeak() {
   window.speechSynthesis.speak(utterance);
 }
 
+/** Render a status or error message inside the uploaded-image result panel. */
 function renderUploadMessage(message, isError = false) {
   dom.uploadResult.textContent = "";
   const p = document.createElement("p");
@@ -940,6 +1075,7 @@ function renderUploadMessage(message, isError = false) {
   dom.uploadResult.appendChild(p);
 }
 
+/** Format and display the JSON result returned by `POST /predict-image`. */
 function renderUploadPrediction(data) {
   dom.uploadResult.textContent = "";
 
@@ -977,6 +1113,10 @@ function renderUploadPrediction(data) {
   dom.uploadResult.appendChild(meta);
 }
 
+/**
+ * Upload the user-selected photo to `POST /predict-image` (useful on PCs
+ * without a webcam or for testing saved hand images).
+ */
 async function handleImagePredict() {
   const file = dom.imageUpload.files?.[0];
   if (!file) {
@@ -1019,6 +1159,10 @@ async function handleImagePredict() {
   }
 }
 
+/**
+ * Return true when global Space/Backspace shortcuts should be ignored so they
+ * don't interfere while the user is typing in a textarea or clicking a button.
+ */
 function shouldIgnoreShortcut(event) {
   if (event.ctrlKey || event.metaKey || event.altKey) return true;
   const blockedTags = new Set(["INPUT", "TEXTAREA", "SELECT", "BUTTON", "SUMMARY"]);
@@ -1033,6 +1177,10 @@ function shouldIgnoreShortcut(event) {
   return false;
 }
 
+/**
+ * Attach all button clicks, slider adjustments, textarea edits, file preview,
+ * keyboard shortcuts (`Space` / `Backspace`), and page-unload cleanup handlers.
+ */
 function bindEvents() {
   dom.btnToggleCamera.addEventListener("click", () => {
     if (state.running) {
@@ -1052,6 +1200,7 @@ function bindEvents() {
     dom.holdMsValue.textContent = `${holdMs} ms`;
   });
 
+  // Keep WordBuilder synchronized when the user types/edits directly in the raw textarea.
   dom.rawText.addEventListener("input", () => {
     wordBuilder.setText(dom.rawText.value);
   });
@@ -1063,6 +1212,7 @@ function bindEvents() {
   dom.btnSpeak.addEventListener("click", handleSpeak);
   dom.btnPredictImage.addEventListener("click", () => void handleImagePredict());
 
+  // Show a local image preview as soon as the user picks a file to test.
   dom.imageUpload.addEventListener("change", () => {
     if (state.uploadPreviewUrl) {
       URL.revokeObjectURL(state.uploadPreviewUrl);
@@ -1079,6 +1229,7 @@ function bindEvents() {
     dom.uploadPreview.hidden = false;
   });
 
+  // Global keyboard shortcuts when not focused on a form field.
   document.addEventListener("keydown", (event) => {
     if (shouldIgnoreShortcut(event)) return;
 
@@ -1093,6 +1244,7 @@ function bindEvents() {
     }
   });
 
+  // Clean up preview blob URL and stop the webcam when closing or refreshing the tab.
   window.addEventListener("beforeunload", () => {
     if (state.uploadPreviewUrl) {
       URL.revokeObjectURL(state.uploadPreviewUrl);
@@ -1101,6 +1253,7 @@ function bindEvents() {
   });
 }
 
+// Bootstrap the application on initial script load.
 bindEvents();
 setThreshold(state.threshold);
 void loadHealth();

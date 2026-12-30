@@ -1,4 +1,17 @@
-"""Decoupled FastAPI backend for the VSL Live Fingerspelling Reader."""
+"""Decoupled FastAPI backend for the VSL Live Fingerspelling Reader.
+
+Big picture:
+    This file is the web server that ties the whole project together. It exposes
+    4 REST API endpoints (auto-documented at `/docs`) plus serves the frontend
+    web page at `/`:
+      - `GET  /health`        -> Tells the browser whether the AI model & LLM are ready.
+      - `POST /predict`       -> Fast real-time endpoint: takes 21x3 landmarks from browser,
+                                 returns predicted letter + top-3 probabilities in ~2 ms.
+      - `POST /predict-image` -> Fallback endpoint: takes an uploaded hand photo (up to 10 MB),
+                                 runs server-side MediaPipe + classifier, returns prediction.
+      - `POST /format-text`   -> Sends raw fingerspelled text to Gemini/Groq to add Vietnamese accents.
+      - `GET  /` & `/static`  -> Serves the HTML/CSS/JS user interface.
+"""
 
 from __future__ import annotations
 
@@ -20,6 +33,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
+# Ensure `src/vsl` can be imported even when launched via `uvicorn app.main:app`.
 _SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
@@ -38,14 +52,17 @@ from vsl.mediapipe_extractor import HandWorldExtractor
 
 logger = logging.getLogger(__name__)
 
+# Default paths used unless overridden via environment variables or unit tests.
 _DEFAULT_MODEL_PATH = "models/vsl_model.joblib"
 _DEFAULT_LANDMARKER_PATH = "static/models/hand_landmarker.task"
 _DEFAULT_STATIC_DIR = "static"
 _DEFAULT_THRESHOLD = 0.70
+# Safety cap on uploaded image size (10 MB) to prevent out-of-memory abuse.
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 def _resolve_env_path(env_name: str, default_value: str) -> Path:
+    """Return a Path from environment variable `env_name`, or `default_value` if unset."""
     raw = os.getenv(env_name, "").strip()
     return Path(raw) if raw else Path(default_value)
 
@@ -56,7 +73,21 @@ def create_app(
     extractor: Any | None = None,
     static_dir: Path | None = None,
 ) -> FastAPI:
-    """Create and configure the VSL FastAPI application."""
+    """Factory function that builds and configures the FastAPI application.
+
+    Why we use a `create_app(...)` factory instead of only global variables:
+        It lets our automated tests spin up isolated test apps with fake models,
+        missing models, or mock MediaPipe extractors without touching real files.
+
+    Args:
+        model_path: Optional override path to `vsl_model.joblib`.
+        landmarker_path: Optional override path to `hand_landmarker.task`.
+        extractor: Optional pre-built or mock hand extractor (for testing).
+        static_dir: Optional override directory containing `index.html`, CSS, JS.
+
+    Returns:
+        Configured `FastAPI` instance ready to be served by `uvicorn`.
+    """
     resolved_model_path = (
         _resolve_env_path("VSL_MODEL_PATH", _DEFAULT_MODEL_PATH)
         if model_path is None
@@ -71,6 +102,8 @@ def create_app(
         Path(_DEFAULT_STATIC_DIR) if static_dir is None else Path(static_dir)
     )
 
+    # Load the trained classifier if present; if missing, still boot the server
+    # so `/health` can report `model_loaded: false` and the UI shows a helpful banner.
     predictor: VSLPredictor | None = None
     if resolved_model_path.is_file():
         try:
@@ -83,11 +116,14 @@ def create_app(
             resolved_model_path,
         )
 
+    # Lazily create the server-side MediaPipe extractor only if `/predict-image`
+    # is actually called, guarded by a thread lock because MediaPipe isn't thread-safe.
     extractor_lock = threading.Lock()
     active_extractor: Any | None = extractor
     owns_extractor = False
 
     def _extract_landmarks(bgr_image: np.ndarray) -> np.ndarray | None:
+        """Thread-safely extract 21x3 world landmarks from an uploaded BGR image."""
         nonlocal active_extractor, owns_extractor
         with extractor_lock:
             if active_extractor is None:
@@ -104,6 +140,11 @@ def create_app(
         threshold: float | None,
         active_predictor: VSLPredictor,
     ) -> PredictImageResponse:
+        """Decode raw uploaded image bytes, detect hand landmarks, and classify the sign.
+
+        Runs inside a worker thread (`run_in_threadpool`) so CPU-heavy OpenCV and
+        MediaPipe work does not block FastAPI's async event loop.
+        """
         if not data:
             raise HTTPException(status_code=400, detail="Uploaded image is empty")
 
@@ -127,6 +168,7 @@ def create_app(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+        # No hand found in the uploaded photo -> return hand_detected=False cleanly.
         if pts is None:
             latency_ms = max(0.0, (time.perf_counter() - start) * 1000.0)
             effective_threshold = (
@@ -162,6 +204,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        """Manage startup/shutdown: cleanly close MediaPipe C++ resources on exit."""
         nonlocal active_extractor, owns_extractor
         try:
             yield
@@ -175,6 +218,7 @@ def create_app(
                     owns_extractor = False
 
     application = FastAPI(title="VSL Sign Reader API", lifespan=lifespan)
+    # Allow cross-origin requests so any decoupled frontend or tool can call this API.
     application.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -184,6 +228,7 @@ def create_app(
 
     @application.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
+        """Return server health, loaded model metadata, class list, and active LLM provider."""
         if predictor is None:
             return HealthResponse(
                 status="ok",
@@ -206,6 +251,7 @@ def create_app(
 
     @application.post("/predict", response_model=PredictResponse)
     def predict(req: PredictRequest) -> PredictResponse:
+        """Classify one hand's 21x3 world landmarks sent from the browser webcam loop."""
         if predictor is None:
             raise HTTPException(status_code=503, detail="Model is not loaded")
         try:
@@ -223,8 +269,13 @@ def create_app(
             allow_inf_nan=False,
         ),
     ) -> PredictImageResponse:
+        """Classify an uploaded hand image (used by the upload box or snapshot fallback).
+
+        Enforces a 10 MB size limit (HTTP 413) before decoding the image in a worker thread.
+        """
         if predictor is None:
             raise HTTPException(status_code=503, detail="Model is not loaded")
+        # Read at most 10 MB + 1 byte so oversized uploads are rejected immediately.
         data = await file.read(_MAX_IMAGE_BYTES + 1)
         if len(data) > _MAX_IMAGE_BYTES:
             raise HTTPException(
@@ -235,10 +286,12 @@ def create_app(
 
     @application.post("/format-text", response_model=FormatTextResponse)
     async def format_text(req: FormatTextRequest) -> FormatTextResponse:
+        """Restore Vietnamese diacritics on raw fingerspelled text via Gemini/Groq."""
         return await format_vietnamese_text(req.raw_text)
 
     @application.get("/")
     def root() -> Any:
+        """Serve the web UI (`static/index.html`) or a JSON status message if absent."""
         index_html = resolved_static_dir / "index.html"
         if index_html.is_file():
             return FileResponse(index_html)
@@ -248,6 +301,7 @@ def create_app(
             "message": "VSL Sign Reader API is running",
         }
 
+    # Mount `/static` so the browser can load style.css, app.js, and local MediaPipe files.
     if resolved_static_dir.is_dir():
         application.mount(
             "/static",
@@ -258,4 +312,5 @@ def create_app(
     return application
 
 
+# Default ASGI application object discovered by `uvicorn app.main:app`.
 app = create_app()

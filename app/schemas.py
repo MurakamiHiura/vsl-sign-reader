@@ -1,4 +1,12 @@
-"""Pydantic request and response schemas for the VSL FastAPI backend."""
+"""Pydantic request and response schemas for the VSL FastAPI backend.
+
+Big picture:
+    FastAPI uses Pydantic `BaseModel` classes to automatically:
+      1. Validate every incoming JSON request (returning HTTP 422 if anything
+         is missing, wrong type, NaN/Inf, or out of range).
+      2. Guarantee every API response has a consistent JSON structure.
+      3. Auto-generate the interactive API documentation page at `/docs`.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+# Allow importing `vsl.*` from `src/` when running `uvicorn app.main:app` directly.
 _SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
@@ -17,14 +26,24 @@ from vsl.landmarks import NUM_LANDMARKS
 
 
 class TopPrediction(BaseModel):
-    """Single candidate prediction with class label and probability."""
+    """One ranked class candidate inside the top-3 prediction list.
+
+    Example JSON: `{"letter": "B", "confidence": 0.96}`
+    """
 
     letter: str
     confidence: float
 
 
 class PredictRequest(BaseModel):
-    """Request payload carrying 21x3 MediaPipe hand_world_landmarks in meters."""
+    """JSON body accepted by `POST /predict`.
+
+    Fields:
+        landmarks: Exactly 21 hand joints, each as `[x, y, z]` in meters
+            (comes from MediaPipe `worldLandmarks` running in the browser).
+        threshold: Optional confidence cutoff between 0.0 and 1.0. If omitted,
+            the server uses the model's `default_threshold`.
+    """
 
     landmarks: list[list[float]]
     threshold: float | None = Field(
@@ -37,7 +56,7 @@ class PredictRequest(BaseModel):
     @field_validator("landmarks")
     @classmethod
     def validate_landmarks(cls, value: list[list[float]]) -> list[list[float]]:
-        """Ensure exactly 21 landmarks, each with 3 finite coordinates."""
+        """Reject any payload that isn't exactly 21 finite 3D points."""
         if len(value) != NUM_LANDMARKS:
             raise ValueError(
                 f"Expected {NUM_LANDMARKS} landmarks, got {len(value)}"
@@ -55,7 +74,16 @@ class PredictRequest(BaseModel):
 
 
 class PredictResponse(BaseModel):
-    """Inference output from VSLPredictor including uncertainty gate and top-3."""
+    """JSON response returned by `POST /predict`.
+
+    Fields:
+        letter: Recognized sign (e.g. `"B"`) if confident, or `null` if uncertain.
+        uncertain: `True` when `confidence < threshold` (triggers "?" in the UI).
+        confidence: Highest class probability (0.0 to 1.0).
+        threshold: The confidence cutoff actually applied for this request.
+        top3: The 3 most likely letters and their probabilities.
+        latency_ms: How long inference took on the server, in milliseconds.
+    """
 
     letter: str | None
     uncertain: bool
@@ -66,19 +94,32 @@ class PredictResponse(BaseModel):
 
 
 class PredictImageResponse(PredictResponse):
-    """Inference output for uploaded hand image endpoint."""
+    """JSON response returned by `POST /predict-image`.
+
+    Inherits all fields of `PredictResponse` and adds `hand_detected` so the UI
+    can distinguish "no hand found in photo" from "hand found but uncertain".
+    """
 
     hand_detected: bool
 
 
 class FormatTextRequest(BaseModel):
-    """Raw fingerspelled string submitted for Vietnamese diacritic restoration."""
+    """JSON body accepted by `POST /format-text` (raw unaccented text)."""
 
     raw_text: str
 
 
 class FormatTextResponse(BaseModel):
-    """Formatted Vietnamese text with LLM provider status and fallback note."""
+    """JSON response returned by `POST /format-text`.
+
+    Fields:
+        raw_text: Original unaccented input (e.g. `"XIN CHAO TOI TEN MINH"`).
+        formatted_text: Restored Vietnamese text (e.g. `"Xin chào, tôi tên Minh."`),
+            or cleaned raw text if LLM was unavailable.
+        used_llm: `True` if Gemini or Groq succeeded; `False` if fallback was used.
+        provider: Which service answered (`"gemini"`, `"groq"`, or `"fallback"`).
+        note: Short diagnostic note shown in the UI when fallback is triggered.
+    """
 
     raw_text: str
     formatted_text: str
@@ -88,8 +129,9 @@ class FormatTextResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """Backend health and loaded model metadata."""
+    """JSON response returned by `GET /health` to populate top status badges."""
 
+    # Allow field names starting with `model_` without triggering Pydantic warnings.
     model_config = ConfigDict(protected_namespaces=())
 
     status: str
