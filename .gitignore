@@ -3,7 +3,6 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .env
-.superpowers/
 data/raw/
 data/processed/
 data/test/
