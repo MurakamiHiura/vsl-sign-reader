@@ -1,14 +1,14 @@
-"""Interactive webcam tool to collect held-out VSL 3D world landmarks to CSV.
+"""Công cụ webcam tương tác để thu thập điểm mốc 3D bàn tay VSL lưu trực tiếp ra CSV.
 
-Big picture:
-    Want to collect your own real-world laptop test set (or extra training
-    samples) without saving raw webcam photos? Run this script to open an OpenCV
-    camera window, hold each sign in front of the camera, and press:
-      - `c`: capture 1 sample
-      - `r`: start auto-capturing every 0.25s until `samples_per_class` is reached
-      - `x`: stop auto-capture
-      - `n` / `p`: move to the next / previous sign label
-      - `q`: save all collected 3D landmarks to CSV and quit
+Tổng quan:
+    Khi muốn tự quay bộ kiểm thử trên webcam laptop (hoặc thu thêm dữ liệu train)
+    mà không cần lưu ảnh/video tốn dung lượng, chạy script này để mở cửa sổ camera
+    OpenCV, đưa từng ký hiệu ra trước webcam và bấm phím:
+      - `c`: chụp 1 mẫu ngay lập tức
+      - `r`: bật chế độ tự chụp mỗi 0.25 giây cho tới khi đủ `samples_per_class`
+      - `x`: tắt chế độ tự chụp
+      - `n` / `p`: chuyển sang chữ cái kế tiếp / quay lại chữ trước
+      - `q`: lưu toàn bộ điểm mốc 3D ra file CSV và thoát
 """
 
 from __future__ import annotations
@@ -30,17 +30,17 @@ if str(_SRC_DIR) not in sys.path:
 from vsl.dataset import landmarks_to_row, load_landmarks_csv, save_landmarks_csv
 from vsl.mediapipe_extractor import HandWorldExtractor
 
-# 23 basic unaccented VSL static alphabet classes used as fallback before training.
+# 23 chữ cái VSL không dấu dùng làm danh sách dự phòng khi chưa có `models/labels.json`.
 DEFAULT_VSL_LABELS: tuple[str, ...] = (
     "A", "B", "C", "D", "Đ", "E", "G", "H", "I", "K", "L", "M",
     "N", "O", "P", "Q", "R", "S", "T", "U", "V", "X", "Y",
 )
-# Wait 0.25 seconds between automatic captures so frames vary slightly.
+# Giãn cách 0.25 giây giữa 2 lần tự chụp để các mẫu có biến thiên góc tay tự nhiên.
 AUTO_CAPTURE_INTERVAL_S = 0.25
 
 
 def _dedupe_labels(raw_labels: list[str]) -> list[str]:
-    """Uppercase, trim, and remove duplicate class names while preserving order."""
+    """Viết hoa, xóa khoảng trắng và loại bỏ nhãn trùng lặp nhưng vẫn giữ nguyên thứ tự."""
     seen: set[str] = set()
     cleaned: list[str] = []
     for item in raw_labels:
@@ -56,7 +56,7 @@ def resolve_labels(
     labels_arg: str | None = None,
     labels_json: Path | None = None,
 ) -> list[str]:
-    """Decide which sign labels to collect: `--labels` > `--labels-json` > default 23 VSL letters."""
+    """Xác định danh sách nhãn cần quay theo thứ tự ưu tiên: `--labels` > `--labels-json` > 23 chữ mặc định."""
     if labels_arg is not None:
         parsed = _dedupe_labels(labels_arg.split(","))
         if not parsed:
@@ -79,7 +79,7 @@ def resolve_labels(
 
 
 def _display_label(label: str) -> str:
-    """Convert non-ASCII Vietnamese letters (like `Đ`) into ASCII for OpenCV's built-in font."""
+    """Chuyển các chữ tiếng Việt có dấu (như `Đ`) sang ASCII vì font mặc định của OpenCV không vẽ được Unicode."""
     if label == "Đ":
         return "DD (D-stroke)"
     if label.isascii():
@@ -88,7 +88,7 @@ def _display_label(label: str) -> str:
 
 
 def _load_existing_rows(output_csv: Path) -> list[dict[str, object]]:
-    """Reload previously saved rows when running with `--append` to continue a session."""
+    """Đọc lại các dòng đã quay từ phiên trước khi người dùng chạy kèm cờ `--append`."""
     points, labels, source_ids = load_landmarks_csv(output_csv)
     return [
         landmarks_to_row(str(lbl), str(src), pt)
@@ -108,7 +108,7 @@ def _draw_overlay(
     auto_capture: bool,
     status_msg: str,
 ) -> None:
-    """Draw the top HUD banner (current label, sample count, hand status) and bottom key guide."""
+    """Vẽ thanh thông tin phía trên (chữ đang quay, số mẫu, trạng thái bắt tay) và hướng dẫn phím phía dưới."""
     height, width = frame.shape[:2]
     cv2.rectangle(frame, (0, 0), (width, 108), (18, 24, 32), -1)
 
@@ -176,15 +176,15 @@ def collect_landmarks(
     min_confidence: float = 0.5,
     append: bool = False,
 ) -> int:
-    """Open the webcam loop, capture 21x3 landmarks per class, and write them to CSV.
+    """Mở vòng lặp webcam, trích xuất tọa độ 21x3 cho từng chữ cái và lưu ra file CSV.
 
-    Note:
-        Landmarks are extracted from the UNFLIPPED camera frame (matching how
-        MediaPipe works in production), while the preview window is mirrored
-        (`cv2.flip(frame, 1)`) so moving your hand feels natural like a mirror.
+    Lưu ý:
+        Điểm mốc được trích trên khung hình GỐC chưa lật (khớp với cách MediaPipe
+        chạy trên trình duyệt), còn hình hiển thị lên cửa sổ được lật gương
+        (`cv2.flip(frame, 1)`) để người dùng dễ căn chỉnh bàn tay hơn.
 
-    Returns:
-        Number of newly captured rows added during this session.
+    Trả về:
+        Số dòng mẫu mới thu thập thêm được trong phiên này.
     """
     if not labels:
         raise ValueError("labels must be non-empty.")
@@ -248,7 +248,7 @@ def collect_landmarks(
                 hand_detected = pts is not None
                 now = time.monotonic()
 
-                # In auto-capture mode, record one sample every 0.25s while a hand is visible.
+                # Ở chế độ tự chụp, cứ 0.25 giây lưu 1 mẫu khi có bàn tay trong khung hình.
                 if auto_capture:
                     if counts[current_label] >= samples_per_class:
                         auto_capture = False
@@ -286,7 +286,7 @@ def collect_landmarks(
                 )
                 cv2.imshow(window_name, display)
 
-                # Poll keyboard shortcuts (`q`, `c`, `r`, `x`, `n`, `p`).
+                # Đọc phím bấm điều khiển (`q`, `c`, `r`, `x`, `n`, `p`).
                 key = cv2.waitKey(1) & 0xFF
                 if key == ord("q"):
                     break
@@ -353,7 +353,7 @@ def collect_landmarks(
 
 
 def main() -> None:
-    """Command-line entry point (`python scripts/collect_landmarks.py`)."""
+    """Điểm vào dòng lệnh (`python scripts/collect_landmarks.py`)."""
     parser = argparse.ArgumentParser(
         description="Collect held-out VSL 3D hand_world_landmarks from laptop webcam."
     )

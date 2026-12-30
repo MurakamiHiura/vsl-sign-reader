@@ -1,28 +1,28 @@
 /**
- * Hold-to-Commit word builder state machine for VSL fingerspelling.
+ * Máy trạng thái "Giữ để chốt chữ" (Hold-to-Commit) cho đánh vần thủ ngữ VSL.
  *
- * Big picture:
- *   A webcam produces ~30 frames per second. If we appended every predicted
- *   letter immediately, holding "A" for 1 second would type "AAAAAAAAAAAAAAAAAAAA"!
- *   Instead, `WordBuilder` enforces a smooth "Hold-to-Commit" interaction:
- *     1. You hold a confident sign steadily for `holdMs` (default 800 ms).
- *     2. A progress bar fills from 0% to 100%, then the letter is committed ONCE
- *        and "locked" so keeping your hand up doesn't duplicate it.
- *     3. To type the next letter: either switch to a different sign, drop your
- *        hand out of frame for `rearmNoHandMs` (400 ms), or wait `sameLetterCooldownMs`
- *        (1200 ms) if you intentionally want a double letter (e.g. "OO").
+ * Tổng quan:
+ *   Webcam chạy ~30 khung hình/giây. Nếu hễ thấy chữ "A" là ghi ngay thì giữ tay
+ *   1 giây sẽ thành "AAAAAAAAAAAAAAAAAAAA"!
+ *   `WordBuilder` giải quyết vấn đề đó bằng cơ chế giữ ổn định:
+ *     1. Người dùng giữ yên một ký hiệu đủ tin cậy trong `holdMs` (mặc định 800 ms).
+ *     2. Thanh tiến trình chạy từ 0% lên 100%, sau đó chữ được chốt ĐÚNG 1 LẦN và
+ *        bị "khóa tạm" (`lockedLetter`) để không bị lặp lại liên tục.
+ *     3. Muốn gõ chữ tiếp theo: đổi sang ký hiệu khác, hạ tay khỏi khung hình ít nhất
+ *        `rearmNoHandMs` (400 ms), hoặc chờ hết `sameLetterCooldownMs` (1200 ms) nếu
+ *        cố tình muốn gõ 2 chữ giống nhau liền kề (ví dụ "OO").
  *
- *   This file is a pure JavaScript ES module with zero HTML/DOM dependencies,
- *   which makes it easy to unit-test with deterministic timestamps.
+ *   Đây là ES module thuần JavaScript, không phụ thuộc HTML/DOM nên rất dễ viết
+ *   unit test kiểm tra chính xác theo mốc thời gian.
  */
 export class WordBuilder {
   /**
-   * Create a new Hold-to-Commit state machine.
+   * Khởi tạo máy trạng thái Hold-to-Commit mới.
    *
    * @param {object} [options]
-   * @param {number} [options.holdMs=800] Duration a confident letter must be held before committing.
-   * @param {number} [options.rearmNoHandMs=400] Continuous no-hand time required to unlock the last committed letter.
-   * @param {number} [options.sameLetterCooldownMs=1200] Cooldown allowing intentional repeated letters (e.g. "OO").
+   * @param {number} [options.holdMs=800] Thời gian (ms) phải giữ yên 1 chữ trước khi chốt.
+   * @param {number} [options.rearmNoHandMs=400] Thời gian hạ tay liên tục (ms) để mở khóa chữ vừa chốt.
+   * @param {number} [options.sameLetterCooldownMs=1200] Thời gian chờ (ms) để cho phép gõ lặp lại cùng 1 chữ.
    */
   constructor({
     holdMs = 800,
@@ -33,7 +33,7 @@ export class WordBuilder {
     const parsedRearm = Number(rearmNoHandMs);
     const parsedCooldown = Number(sameLetterCooldownMs);
 
-    // Fall back to safe defaults if any option is NaN or invalid.
+    // Dùng giá trị mặc định an toàn nếu tham số truyền vào không hợp lệ.
     this.holdMs = Number.isFinite(parsedHold) && parsedHold > 0 ? parsedHold : 800;
     this.rearmNoHandMs =
       Number.isFinite(parsedRearm) && parsedRearm >= 0 ? parsedRearm : 400;
@@ -42,18 +42,17 @@ export class WordBuilder {
         ? parsedCooldown
         : 1200;
 
-    // Internal state machine memory:
-    this.rawText = "";             // Accumulated fingerspelled text so far
-    this.candidate = null;         // Letter currently being held (not yet committed)
-    this.candidateStartMs = null;  // Timestamp when the user started holding `candidate`
-    this.lockedLetter = null;      // Just-committed letter blocked from instant repeat
-    this.lastCommitMs = null;      // Timestamp of the most recent commit
-    this.noHandSinceMs = null;     // Timestamp when the hand left the camera frame
+    // Bộ nhớ nội bộ của máy trạng thái:
+    this.rawText = "";             // Chuỗi chữ cái đã chốt tính đến hiện tại
+    this.candidate = null;         // Chữ cái đang được giữ (chưa đủ thời gian chốt)
+    this.candidateStartMs = null;  // Mốc thời gian bắt đầu giữ chữ `candidate`
+    this.lockedLetter = null;      // Chữ vừa chốt xong, đang bị khóa tránh lặp
+    this.lastCommitMs = null;      // Mốc thời gian của lần chốt gần nhất
+    this.noHandSinceMs = null;     // Mốc thời gian bàn tay bắt đầu biến mất khỏi camera
   }
 
   /**
-   * Change how long (in ms) the user must hold a sign before it commits.
-   * Called whenever the user drags the "Thời gian giữ chữ" slider.
+   * Cập nhật thời gian giữ chữ (ms) khi người dùng kéo thanh trượt "Thời gian giữ chữ".
    *
    * @param {number} holdMs
    */
@@ -65,26 +64,26 @@ export class WordBuilder {
   }
 
   /**
-   * Feed one new prediction frame into the state machine and compute UI status.
+   * Nạp kết quả dự đoán của 1 khung hình mới vào máy trạng thái và tính trạng thái hiển thị.
    *
-   * Decision flow on every animation frame:
-   *   1. No hand visible -> cancel active hold; if absent >= 400ms, unlock `lockedLetter`.
-   *   2. Hand visible but uncertain -> cancel active hold and show "Không chắc chắn".
-   *   3. Same as `lockedLetter` -> wait until cooldown (1200ms) passes before allowing repeat.
-   *   4. Different from current `candidate` -> restart the hold timer from 0%.
-   *   5. Same as current `candidate` -> compute progress = heldMs / holdMs; commit at 100%!
+   * Luồng quyết định trên mỗi khung hình:
+   *   1. Không thấy bàn tay -> hủy đếm giữ; nếu vắng mặt >= 400 ms thì mở khóa `lockedLetter`.
+   *   2. Thấy tay nhưng không chắc chắn -> hủy đếm giữ và báo "Không chắc chắn".
+   *   3. Trùng với chữ vừa chốt (`lockedLetter`) -> chờ đủ cooldown (1200 ms) mới cho phép lặp.
+   *   4. Khác với chữ đang giữ (`candidate`) -> bắt đầu đếm lại từ 0% cho chữ mới.
+   *   5. Giống chữ đang giữ -> tính `progress = heldMs / holdMs`; đạt 100% thì chốt vào `rawText`!
    *
    * @param {object} input
-   * @param {string | null} input.letter Predicted letter (or null when uncertain).
-   * @param {boolean} input.uncertain True if confidence < threshold.
-   * @param {boolean} input.handDetected True if a hand is visible in frame.
-   * @param {number} input.nowMs Current timestamp in milliseconds.
+   * @param {string | null} input.letter Chữ cái dự đoán (hoặc null khi không chắc chắn).
+   * @param {boolean} input.uncertain True nếu độ tin cậy nhỏ hơn ngưỡng.
+   * @param {boolean} input.handDetected True nếu phát hiện thấy bàn tay trong khung hình.
+   * @param {number} input.nowMs Mốc thời gian hiện tại (ms).
    * @returns {{ committedLetter: string | null, candidate: string | null, progress: number, statusText: string, rawText: string }}
    */
   update({ letter = null, uncertain = false, handDetected = false, nowMs = Date.now() } = {}) {
     const timeMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
 
-    // Case 1: No hand in frame -> clear candidate and track absence to unlock repeat lock.
+    // Trường hợp 1: Không thấy bàn tay -> hủy chữ đang giữ và đếm thời gian vắng mặt để mở khóa.
     if (!handDetected) {
       this.candidate = null;
       this.candidateStartMs = null;
@@ -105,10 +104,10 @@ export class WordBuilder {
       };
     }
 
-    // A hand is visible, so reset the absence timer.
+    // Đã thấy bàn tay nên đặt lại bộ đếm vắng mặt.
     this.noHandSinceMs = null;
 
-    // Case 2: Model is not confident enough -> reset hold timer so noisy frames don't commit.
+    // Trường hợp 2: Độ tin cậy thấp -> hủy đếm giữ để nhiễu không làm chốt chữ sai.
     if (uncertain || !letter) {
       this.candidate = null;
       this.candidateStartMs = null;
@@ -122,7 +121,7 @@ export class WordBuilder {
       };
     }
 
-    // Case 3: Prevent accidental duplicates right after committing a letter.
+    // Trường hợp 3: Chặn lặp chữ ngay sau khi vừa chốt thành công.
     if (this.lockedLetter !== null && letter === this.lockedLetter) {
       const elapsedSinceCommit =
         this.lastCommitMs === null ? 0 : Math.max(0, timeMs - this.lastCommitMs);
@@ -140,11 +139,11 @@ export class WordBuilder {
         };
       }
 
-      // Cooldown elapsed: unlock to allow deliberate repeated letters (e.g. "OO").
+      // Đã hết thời gian chờ cooldown: mở khóa để cho phép cố tình lặp chữ (vd "OO").
       this.lockedLetter = null;
     }
 
-    // Case 4: User switched to a new letter -> start a fresh hold timer from 0%.
+    // Trường hợp 4: Người dùng chuyển sang ký hiệu khác -> bắt đầu đếm mới từ 0%.
     if (letter !== this.candidate) {
       this.candidate = letter;
       this.candidateStartMs = timeMs;
@@ -158,13 +157,13 @@ export class WordBuilder {
       };
     }
 
-    // Case 5: User is still holding the same letter -> check if holdMs is reached.
+    // Trường hợp 5: Đang giữ ổn định cùng một chữ -> kiểm tra xem đã đủ `holdMs` chưa.
     const heldMs =
       this.candidateStartMs === null ? 0 : Math.max(0, timeMs - this.candidateStartMs);
     const progress = Math.min(1, heldMs / this.holdMs);
 
     if (progress >= 1) {
-      // Commit the letter to rawText and lock it against accidental repeat.
+      // Đủ 100%: ghép chữ vào văn bản thô và khóa tạm để tránh lặp.
       this.rawText += letter;
       this.lockedLetter = letter;
       this.lastCommitMs = timeMs;
@@ -191,9 +190,9 @@ export class WordBuilder {
   }
 
   /**
-   * Append a space character between words and reset the active hold candidate.
-   * Called by the "Dấu cách" button or the Spacebar keyboard shortcut.
-   * @returns {string} Updated rawText.
+   * Thêm một dấu cách để tách từ và đặt lại chữ đang giữ.
+   * Gọi khi bấm nút "Dấu cách" hoặc nhấn phím Space.
+   * @returns {string} Chuỗi `rawText` sau khi cập nhật.
    */
   appendSpace() {
     this.rawText += " ";
@@ -203,9 +202,9 @@ export class WordBuilder {
   }
 
   /**
-   * Delete the last character from rawText and reset the active hold candidate.
-   * Called by the "Xóa ký tự" button or the Backspace keyboard shortcut.
-   * @returns {string} Updated rawText.
+   * Xóa ký tự cuối cùng trong `rawText` và đặt lại chữ đang giữ.
+   * Gọi khi bấm nút "Xóa ký tự" hoặc nhấn phím Backspace.
+   * @returns {string} Chuỗi `rawText` sau khi cập nhật.
    */
   backspace() {
     if (this.rawText.length > 0) {
@@ -217,9 +216,9 @@ export class WordBuilder {
   }
 
   /**
-   * Erase all accumulated text and reset every state machine timer back to idle.
-   * Called by the "Xóa hết" button.
-   * @returns {string} Empty string.
+   * Xóa sạch toàn bộ văn bản đã ghép và đưa mọi bộ đếm về trạng thái ban đầu.
+   * Gọi khi bấm nút "Xóa hết".
+   * @returns {string} Chuỗi rỗng.
    */
   clear() {
     this.rawText = "";
@@ -232,8 +231,8 @@ export class WordBuilder {
   }
 
   /**
-   * Sync accumulated text when the user manually types or edits in the textarea,
-   * without disturbing the active webcam hold timers.
+   * Đồng bộ lại `rawText` khi người dùng tự gõ hoặc sửa trực tiếp trong ô văn bản,
+   * mà không làm gián đoạn quá trình theo dõi camera.
    * @param {string} text
    * @returns {string}
    */
@@ -243,7 +242,7 @@ export class WordBuilder {
   }
 
   /**
-   * Return the current accumulated raw text string.
+   * Trả về chuỗi văn bản thô hiện tại.
    * @returns {string}
    */
   getText() {

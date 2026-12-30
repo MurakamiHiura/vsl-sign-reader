@@ -1,18 +1,17 @@
-"""Resilient async Vietnamese diacritic restoration via Gemini or Groq REST APIs.
+"""Khôi phục dấu tiếng Việt bất đồng bộ qua Gemini hoặc Groq REST API có cơ chế dự phòng an toàn.
 
-Big picture:
-    Fingerspelling signs letter-by-letter produces unaccented text like:
+Tổng quan:
+    Khi người dùng đánh vần từng chữ cái bằng thủ ngữ, kết quả thu được là chuỗi không dấu:
         "XIN CHAO TOI TEN MINH"
-    When the user clicks "Thêm dấu tiếng Việt", `POST /format-text` calls this
-    module to send that raw text to an LLM (Google Gemini first, or Groq if no
-    Gemini key is set) and get back natural Vietnamese:
+    Khi bấm nút "Thêm dấu tiếng Việt", endpoint `POST /format-text` gọi module này
+    để gửi chuỗi thô sang LLM (ưu tiên Google Gemini, nếu không có key thì thử Groq)
+    nhằm khôi phục lại câu tiếng Việt tự nhiên:
         "Xin chào, tôi tên Minh."
 
-    Resilience guarantee:
-        This feature is designed to NEVER crash the app. If no API key is set,
-        if the internet is offline, or if the LLM times out (8s) or hits rate
-        limits, it safely falls back to returning the original raw text with an
-        informative status note.
+    Cơ chế an toàn (Fallback):
+        Tính năng này KHÔNG BAO GIỜ làm sập ứng dụng. Nếu chưa cài API key, mất mạng,
+        quá thời gian chờ (8 giây) hoặc hết hạn mức API, hàm sẽ nhẹ nhàng trả về lại
+        nguyên văn bản thô kèm ghi chú trạng thái rõ ràng.
 """
 
 from __future__ import annotations
@@ -24,8 +23,8 @@ import httpx
 
 from app.schemas import FormatTextResponse
 
-# Instruction sent to the LLM: restore Vietnamese tone/diacritic marks only,
-# fix minor typos, and return ONLY the corrected sentence (no extra chatter).
+# Câu lệnh hệ thống gửi cho LLM: chỉ khôi phục dấu tiếng Việt, sửa lỗi đánh vần nhẹ,
+# không bịa thêm nội dung và không giải thích dài dòng.
 VIETNAMESE_PROMPT = (
     "Khôi phục dấu tiếng Việt và sửa lỗi đánh vần nhẹ cho chuỗi chữ cái thủ ngữ sau. "
     "Không thêm ý mới, không giải thích, chỉ trả về duy nhất câu tiếng Việt đã sửa."
@@ -34,23 +33,22 @@ VIETNAMESE_PROMPT = (
 _DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 _DEFAULT_GROQ_MODEL = "llama-3.1-8b-instant"
 _GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-# Remembers the first working auto-discovered Gemini model so we don't re-query
-# `/v1beta/models` on every single button click.
+# Lưu nhớ tên model Gemini đang hoạt động tốt để các lần bấm sau không phải quét lại `/v1beta/models`.
 _cached_gemini_model: str | None = None
 
 
 def _get_env_trimmed(name: str) -> str:
-    """Read an environment variable and strip surrounding spaces (empty string if unset)."""
+    """Đọc biến môi trường và cắt khoảng trắng hai đầu (trả về chuỗi rỗng nếu chưa đặt)."""
     return os.getenv(name, "").strip()
 
 
 def detect_llm_provider() -> Literal["gemini", "groq", "fallback"]:
-    """Decide which LLM service is active based on environment variables.
+    """Xác định nhà cung cấp LLM đang được kích hoạt dựa theo biến môi trường.
 
-    Priority order:
-        1. `GEMINI_API_KEY` -> `"gemini"`
-        2. `GROQ_API_KEY`   -> `"groq"`
-        3. Neither set      -> `"fallback"` (offline-safe raw-text passthrough)
+    Thứ tự ưu tiên:
+        1. Có `GEMINI_API_KEY` -> `"gemini"`
+        2. Có `GROQ_API_KEY`   -> `"groq"`
+        3. Không có key nào    -> `"fallback"` (chạy ngoại tuyến, giữ nguyên văn bản thô)
     """
     if _get_env_trimmed("GEMINI_API_KEY"):
         return "gemini"
@@ -64,14 +62,13 @@ async def _discover_gemini_flash_models(
     headers: dict[str, str],
     timeout_s: float,
 ) -> list[str]:
-    """Ask Google's `/v1beta/models` API for currently active text Flash models.
+    """Hỏi API `/v1beta/models` của Google để tự tìm các model Gemini Flash văn bản đang hoạt động.
 
-    Why this exists:
-        Google periodically retires older Gemini model IDs (returning HTTP 404)
-        or rate-limits one specific Flash model (HTTP 429). If the default model
-        fails, we automatically list live models, filter out non-text variants
-        (TTS/image/audio/embedding/live), and rank stable `flash-lite` -> `flash`
-        models first.
+    Tại sao cần hàm này:
+        Google thường xuyên ngừng hỗ trợ các mã model cũ (trả lỗi 404) hoặc giới hạn
+        lượt gọi trên một model cụ thể (trả lỗi 429). Khi model mặc định bị 404/429,
+        hàm tự lấy danh sách model còn sống, bỏ qua các bản âm thanh/ảnh/embedding
+        và ưu tiên các bản `flash-lite` -> `flash` ổn định.
     """
     response = await client.get(
         f"{_GEMINI_BASE_URL}/models",
@@ -98,7 +95,7 @@ async def _discover_gemini_flash_models(
             candidates.append(short)
 
     def _rank(name: str) -> tuple[int, int, str]:
-        """Sort key: prefer stable over preview/exp, and flash-lite for higher free quota."""
+        """Khóa sắp xếp: ưu tiên bản ổn định (không phải exp/preview) và bản lite hạn mức cao."""
         lower = name.lower()
         is_stable = 0 if any(tag in lower for tag in ("exp", "preview")) else 1
         is_lite = 1 if "lite" in lower else 0
@@ -114,16 +111,14 @@ async def _call_gemini(
     api_key: str,
     timeout_s: float,
 ) -> str:
-    """Call Google Gemini REST API to restore Vietnamese diacritics.
+    """Gọi Google Gemini REST API để khôi phục dấu tiếng Việt.
 
-    Steps:
-        1. Build the JSON payload with `temperature=0.1` (low randomness so it
-           stays faithful to the user's words).
-        2. Send the API key securely inside the `x-goog-api-key` HTTP header.
-        3. If the model returns 404 (retired) or 429 (quota limit) and the user
-           did not pin `GEMINI_MODEL`, auto-discover up to 4 active Flash models
-           and cache the first one that succeeds.
-        4. Extract and join the returned text parts.
+    Các bước:
+        1. Tạo payload JSON với `temperature=0.1` (độ sáng tạo thấp để giữ sát chữ gốc).
+        2. Truyền API key an toàn qua HTTP header `x-goog-api-key` (không gắn lên URL).
+        3. Nếu gặp 404 (model ngừng hỗ trợ) hoặc 429 (hết quota) và người dùng không cố định
+           `GEMINI_MODEL`, tự động thử tối đa 4 model Flash khả dụng và ghi nhớ model thành công.
+        4. Ghép các đoạn văn bản kết quả và trả về.
     """
     global _cached_gemini_model
     configured_model = _get_env_trimmed("GEMINI_MODEL")
@@ -138,8 +133,7 @@ async def _call_gemini(
         ],
         "generationConfig": {"temperature": 0.1},
     }
-    # Pass API key in header rather than URL query params so secrets cannot
-    # appear in HTTP client error messages or URL logs.
+    # Truyền API key trong header thay vì query string trên URL để tránh lộ khóa trong log lỗi.
     headers = {
         "x-goog-api-key": api_key,
         "Content-Type": "application/json",
@@ -177,7 +171,7 @@ async def _call_groq(
     api_key: str,
     timeout_s: float,
 ) -> str:
-    """Call Groq's OpenAI-compatible Chat Completions API as a secondary provider."""
+    """Gọi Groq Chat Completions API (chuẩn tương thích OpenAI) làm nhà cung cấp dự phòng."""
     model = _get_env_trimmed("GROQ_MODEL") or _DEFAULT_GROQ_MODEL
     url = "https://api.groq.com/openai/v1/chat/completions"
     payload = {
@@ -206,15 +200,15 @@ async def format_vietnamese_text(
     timeout_s: float = 8.0,
     client: httpx.AsyncClient | None = None,
 ) -> FormatTextResponse:
-    """Public entry point: restore Vietnamese diacritics with guaranteed safe fallback.
+    """Hàm chính: khôi phục dấu tiếng Việt và luôn đảm bảo trả về kết quả an toàn không văng lỗi.
 
-    Args:
-        raw_text: Raw fingerspelled text (e.g. `"XIN CHAO"`).
-        timeout_s: Maximum seconds to wait for the external LLM API (default: 8s).
-        client: Optional shared/mock `httpx.AsyncClient` (used in unit tests).
+    Tham số:
+        raw_text: Chuỗi chữ cái chưa có dấu (vd `"XIN CHAO"`).
+        timeout_s: Thời gian chờ tối đa tính bằng giây (mặc định: 8 giây).
+        client: Đối tượng `httpx.AsyncClient` tùy chọn (dùng để giả lập mạng trong unit test).
 
-    Returns:
-        `FormatTextResponse` — always succeeds (never raises an unhandled exception).
+    Trả về:
+        `FormatTextResponse` luôn hợp lệ (nếu lỗi sẽ trả lại chuỗi gốc với `provider="fallback"`).
     """
     cleaned = raw_text.strip()
     if not cleaned:
@@ -237,7 +231,7 @@ async def format_vietnamese_text(
         )
 
     async def _invoke(active_client: httpx.AsyncClient) -> str:
-        """Dispatch to the selected provider using the provided async HTTP client."""
+        """Điều phối sang Gemini hoặc Groq bằng client HTTP bất đồng bộ đang dùng."""
         if provider == "gemini":
             return await _call_gemini(
                 active_client,
@@ -252,8 +246,7 @@ async def format_vietnamese_text(
             timeout_s,
         )
 
-    # Catch every possible network, timeout, HTTP status, or JSON parsing error
-    # and degrade gracefully to returning the original text.
+    # Bắt toàn bộ lỗi mạng, hết giờ, mã HTTP lỗi hoặc JSON sai định dạng để lùi về fallback.
     try:
         if client is not None:
             formatted = await _invoke(client)

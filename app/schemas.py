@@ -1,11 +1,11 @@
-"""Pydantic request and response schemas for the VSL FastAPI backend.
+"""Định nghĩa cấu trúc dữ liệu đầu vào / đầu ra (Pydantic schemas) cho backend FastAPI.
 
-Big picture:
-    FastAPI uses Pydantic `BaseModel` classes to automatically:
-      1. Validate every incoming JSON request (returning HTTP 422 if anything
-         is missing, wrong type, NaN/Inf, or out of range).
-      2. Guarantee every API response has a consistent JSON structure.
-      3. Auto-generate the interactive API documentation page at `/docs`.
+Tổng quan:
+    FastAPI sử dụng các lớp Pydantic `BaseModel` ở đây để tự động:
+      1. Kiểm tra dữ liệu JSON gửi lên (tự trả lỗi HTTP 422 nếu thiếu trường,
+         sai kiểu dữ liệu, chứa NaN/Inf hoặc vượt ngoài khoảng hợp lệ).
+      2. Đảm bảo mọi phản hồi API trả về có cấu trúc JSON nhất quán.
+      3. Tự động tạo trang tài liệu thử nghiệm API tương tác tại `/docs`.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-# Allow importing `vsl.*` from `src/` when running `uvicorn app.main:app` directly.
+# Cho phép import các module `vsl.*` trong thư mục `src/` khi chạy `uvicorn app.main:app`.
 _SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
@@ -26,9 +26,9 @@ from vsl.landmarks import NUM_LANDMARKS
 
 
 class TopPrediction(BaseModel):
-    """One ranked class candidate inside the top-3 prediction list.
+    """Một phương án dự đoán nằm trong danh sách Top-3 chữ cái có xác suất cao nhất.
 
-    Example JSON: `{"letter": "B", "confidence": 0.96}`
+    Ví dụ JSON: `{"letter": "B", "confidence": 0.96}`
     """
 
     letter: str
@@ -36,13 +36,13 @@ class TopPrediction(BaseModel):
 
 
 class PredictRequest(BaseModel):
-    """JSON body accepted by `POST /predict`.
+    """Dữ liệu JSON gửi lên endpoint `POST /predict`.
 
-    Fields:
-        landmarks: Exactly 21 hand joints, each as `[x, y, z]` in meters
-            (comes from MediaPipe `worldLandmarks` running in the browser).
-        threshold: Optional confidence cutoff between 0.0 and 1.0. If omitted,
-            the server uses the model's `default_threshold`.
+    Các trường:
+        landmarks: Đúng 21 khớp bàn tay, mỗi khớp là danh sách 3 số `[x, y, z]`
+            tính theo mét (do MediaPipe `worldLandmarks` trên trình duyệt trích xuất).
+        threshold: Ngưỡng tin cậy tùy chọn từ 0.0 đến 1.0. Nếu bỏ trống, server
+            sẽ dùng `default_threshold` lưu sẵn trong mô hình.
     """
 
     landmarks: list[list[float]]
@@ -56,7 +56,7 @@ class PredictRequest(BaseModel):
     @field_validator("landmarks")
     @classmethod
     def validate_landmarks(cls, value: list[list[float]]) -> list[list[float]]:
-        """Reject any payload that isn't exactly 21 finite 3D points."""
+        """Từ chối mọi payload không có đúng 21 điểm 3D với toàn bộ tọa độ hữu hạn."""
         if len(value) != NUM_LANDMARKS:
             raise ValueError(
                 f"Expected {NUM_LANDMARKS} landmarks, got {len(value)}"
@@ -74,15 +74,15 @@ class PredictRequest(BaseModel):
 
 
 class PredictResponse(BaseModel):
-    """JSON response returned by `POST /predict`.
+    """Kết quả JSON trả về từ `POST /predict`.
 
-    Fields:
-        letter: Recognized sign (e.g. `"B"`) if confident, or `null` if uncertain.
-        uncertain: `True` when `confidence < threshold` (triggers "?" in the UI).
-        confidence: Highest class probability (0.0 to 1.0).
-        threshold: The confidence cutoff actually applied for this request.
-        top3: The 3 most likely letters and their probabilities.
-        latency_ms: How long inference took on the server, in milliseconds.
+    Các trường:
+        letter: Chữ cái/chữ số nhận diện được (vd `"B"`) nếu đủ tin cậy, hoặc `null` nếu không chắc chắn.
+        uncertain: `True` khi `confidence < threshold` (giao diện sẽ hiện dấu "?").
+        confidence: Xác suất cao nhất của mô hình (từ 0.0 đến 1.0).
+        threshold: Ngưỡng tin cậy thực tế đã áp dụng cho lượt dự đoán này.
+        top3: 3 ký hiệu có xác suất cao nhất.
+        latency_ms: Thời gian suy luận trên server (mili-giây).
     """
 
     letter: str | None
@@ -94,31 +94,31 @@ class PredictResponse(BaseModel):
 
 
 class PredictImageResponse(PredictResponse):
-    """JSON response returned by `POST /predict-image`.
+    """Kết quả JSON trả về từ `POST /predict-image`.
 
-    Inherits all fields of `PredictResponse` and adds `hand_detected` so the UI
-    can distinguish "no hand found in photo" from "hand found but uncertain".
+    Kế thừa toàn bộ trường của `PredictResponse` và bổ sung `hand_detected` để
+    giao diện phân biệt được "không thấy bàn tay trong ảnh" với "thấy tay nhưng không chắc chắn".
     """
 
     hand_detected: bool
 
 
 class FormatTextRequest(BaseModel):
-    """JSON body accepted by `POST /format-text` (raw unaccented text)."""
+    """Dữ liệu JSON gửi lên `POST /format-text` chứa chuỗi chữ thô chưa có dấu."""
 
     raw_text: str
 
 
 class FormatTextResponse(BaseModel):
-    """JSON response returned by `POST /format-text`.
+    """Kết quả JSON trả về từ `POST /format-text`.
 
-    Fields:
-        raw_text: Original unaccented input (e.g. `"XIN CHAO TOI TEN MINH"`).
-        formatted_text: Restored Vietnamese text (e.g. `"Xin chào, tôi tên Minh."`),
-            or cleaned raw text if LLM was unavailable.
-        used_llm: `True` if Gemini or Groq succeeded; `False` if fallback was used.
-        provider: Which service answered (`"gemini"`, `"groq"`, or `"fallback"`).
-        note: Short diagnostic note shown in the UI when fallback is triggered.
+    Các trường:
+        raw_text: Chuỗi không dấu ban đầu (vd `"XIN CHAO TOI TEN MINH"`).
+        formatted_text: Câu tiếng Việt đã thêm dấu (vd `"Xin chào, tôi tên Minh."`),
+            hoặc giữ nguyên chuỗi gốc nếu không gọi được LLM.
+        used_llm: `True` nếu Gemini hoặc Groq xử lý thành công; `False` nếu chạy fallback.
+        provider: Nguồn xử lý thực tế (`"gemini"`, `"groq"`, hoặc `"fallback"`).
+        note: Ghi chú ngắn hiển thị trên giao diện khi rơi về chế độ dự phòng.
     """
 
     raw_text: str
@@ -129,9 +129,9 @@ class FormatTextResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """JSON response returned by `GET /health` to populate top status badges."""
+    """Kết quả JSON trả về từ `GET /health` để cập nhật các nhãn trạng thái trên giao diện."""
 
-    # Allow field names starting with `model_` without triggering Pydantic warnings.
+    # Cho phép đặt tên trường bắt đầu bằng `model_` mà không bị Pydantic cảnh báo.
     model_config = ConfigDict(protected_namespaces=())
 
     status: str

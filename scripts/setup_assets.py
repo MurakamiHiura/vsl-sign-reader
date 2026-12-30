@@ -1,14 +1,14 @@
-"""Download offline MediaPipe HandLandmarker weights and JS/WASM vendor assets.
+"""Tải sẵn bộ trọng số MediaPipe HandLandmarker và thư viện JS/WASM để chạy ngoại tuyến.
 
-Big picture:
-    Running this script once fetches:
-      1. `static/models/hand_landmarker.task` — Google's pre-trained 21-joint hand
-         tracker used by both the browser and the server's `/predict-image` route.
-      2. `static/vendor/mediapipe/*` — the JavaScript & WebAssembly engine that
-         runs MediaPipe locally inside the browser with zero internet required.
+Tổng quan:
+    Chạy script này 1 lần sẽ tải về:
+      1. `static/models/hand_landmarker.task` — mô hình theo dõi 21 khớp tay của Google,
+         dùng chung cho cả trình duyệt và API `/predict-image` phía server.
+      2. `static/vendor/mediapipe/*` — bộ lõi JavaScript & WebAssembly giúp trình duyệt
+         tự chạy MediaPipe cục bộ ngay cả khi không có Wi-Fi.
 
-    Because these binary files are large (~15 MB), they are gitignored and
-    downloaded automatically during setup (locally or inside `Dockerfile`).
+    Vì các file nhị phân này khá nặng (~15 MB), chúng được đưa vào `.gitignore` và
+    tự động tải khi cài đặt (chạy tay trên máy hoặc tự chạy lúc build `Dockerfile`).
 """
 
 from __future__ import annotations
@@ -18,15 +18,15 @@ from pathlib import Path
 
 import httpx
 
-# Official Google Storage URL for the float16 MediaPipe HandLandmarker bundle.
+# Đường dẫn chính thức của Google cho mô hình MediaPipe HandLandmarker bản float16.
 HAND_LANDMARKER_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
     "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
 )
-# Sanity check: a real .task model is ~7.5 MB; anything < 1 MB is considered corrupt.
+# Kiểm tra sơ bộ: file .task chuẩn nặng ~7.5 MB; nhỏ hơn 1 MB nghĩa là file bị lỗi/tải dở.
 MIN_TASK_SIZE_BYTES = 1_000_000
 
-# Pinned @mediapipe/tasks-vision version matching `static/app.js`.
+# Phiên bản @mediapipe/tasks-vision ghim cố định cho khớp với `static/app.js`.
 TASKS_VISION_VERSION = "0.10.21"
 TASKS_VISION_BASE_URL = (
     f"https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@{TASKS_VISION_VERSION}"
@@ -41,12 +41,11 @@ VENDOR_FILES = (
 
 
 def download_file(url: str, dest: Path) -> Path:
-    """Stream-download `url` to `dest` atomically using a `.part` temporary file.
+    """Tải file từ `url` xuống `dest` theo luồng qua file tạm `.part` để chống hỏng file.
 
-    Why we write to `.part` first and rename at the end:
-        If the download is interrupted halfway (e.g. Wi-Fi drops or Ctrl+C),
-        the partial file is deleted cleanly instead of leaving a corrupted file
-        that would confuse future runs.
+    Tại sao ghi ra `.part` trước rồi mới đổi tên:
+        Nếu đang tải mà rớt mạng hoặc bấm Ctrl+C, file `.part` dở dang sẽ bị xóa sạch
+        thay vì để lại file hỏng khiến các lần chạy sau hiểu nhầm là đã tải xong.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest.with_suffix(f"{dest.suffix}.part")
@@ -68,16 +67,16 @@ def download_file(url: str, dest: Path) -> Path:
 
 
 def setup_assets(project_root: Path | None = None, force: bool = False) -> list[Path]:
-    """Ensure the MediaPipe `.task` model and all browser JS/WASM files exist locally.
+    """Đảm bảo file `.task` và toàn bộ file JS/WASM của MediaPipe đã có sẵn trên máy.
 
-    Skips files that are already present unless `force=True` is passed.
+    Tự động bỏ qua những file đã tồn tại trừ khi truyền cờ `force=True`.
 
-    Args:
-        project_root: Root directory of the repo (defaults to parent of `scripts/`).
-        force: If True, re-download every file even if it already exists.
+    Tham số:
+        project_root: Thư mục gốc của đồ án (mặc định lấy thư mục cha của `scripts/`).
+        force: Nếu True, tải đè lại toàn bộ file dù đã có.
 
-    Returns:
-        List of all verified/downloaded file paths.
+    Trả về:
+        Danh sách đường dẫn tất cả các file đã kiểm tra/tải xong.
     """
     root = (project_root or Path(__file__).resolve().parent.parent).resolve()
     downloaded_or_verified: list[Path] = []
@@ -107,7 +106,7 @@ def setup_assets(project_root: Path | None = None, force: bool = False) -> list[
 
 
 def main() -> None:
-    """Command-line entry point (`python scripts/setup_assets.py [--force]`)."""
+    """Điểm vào dòng lệnh (`python scripts/setup_assets.py [--force]`)."""
     parser = argparse.ArgumentParser(
         description="Download offline MediaPipe task model and JS/WASM assets."
     )

@@ -1,11 +1,11 @@
-"""Audit raw VSL dataset class counts and generate a visual pose reference grid.
+"""Kiểm tra thống kê số lượng ảnh từng lớp và tạo bảng ảnh mẫu `pose_reference.png`.
 
-Big picture:
-    Before training an AI model, you should ALWAYS inspect your data!
-    This script scans a raw dataset (YOLO or class-folder), prints a table of
-    how many images exist for each sign, flags underrepresented classes (<20
-    images), and generates `reports/pose_reference.png` showing 1 example photo
-    per sign so you can visually verify every class label matches the right pose.
+Tổng quan:
+    Trước khi huấn luyện mô hình AI, bước kiểm tra dữ liệu rất quan trọng.
+    Script này quét thư mục ảnh thô (YOLO hoặc thư mục theo lớp), in bảng đếm số
+    ảnh của từng ký hiệu, cảnh báo những lớp có quá ít mẫu (<20 ảnh), và xuất ảnh
+    lưới `reports/pose_reference.png` hiển thị 1 ảnh đại diện cho mỗi lớp để bạn
+    đối chiếu trực quan dáng tay khi kiểm thử.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pathlib import Path
 import cv2
 import matplotlib
 
-# Use non-interactive "Agg" backend so saving PNGs works on headless servers/CI.
+# Dùng backend không cần màn hình ("Agg") để lưu ảnh PNG ổn định trên mọi môi trường.
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
@@ -32,7 +32,7 @@ from vsl.landmarks import square_pad_crop
 
 
 def _load_sample_rgb(sample: LabeledSample, margin: float = 0.20) -> object | None:
-    """Load one sample as an RGB image, cropping to its YOLO hand box if present."""
+    """Đọc 1 ảnh mẫu sang hệ màu RGB; nếu có khung YOLO thì cắt vuông kèm lề 20%."""
     bgr = read_image_bgr(sample.image_path)
     if bgr is None:
         return None
@@ -52,16 +52,16 @@ def audit_dataset(
     min_samples_warn: int = 20,
     allowed_labels: set[str] | None = None,
 ) -> dict[str, int]:
-    """Print per-class counts, warn on tiny classes, and save `pose_reference.png`.
+    """In bảng đếm số ảnh từng lớp, cảnh báo lớp thiếu mẫu và lưu `pose_reference.png`.
 
-    Args:
-        raw_dir: Path to raw VSL dataset directory.
-        out_grid: Destination PNG path for the visual pose reference sheet.
-        min_samples_warn: Print a warning for classes with fewer images than this.
-        allowed_labels: Optional subset of labels to audit.
+    Tham số:
+        raw_dir: Thư mục chứa dữ liệu ảnh VSL thô.
+        out_grid: Đường dẫn file PNG lưu bảng dáng tay mẫu.
+        min_samples_warn: Ngưỡng cảnh báo nếu một lớp có ít ảnh hơn số này.
+        allowed_labels: Tập nhãn con muốn kiểm tra (tùy chọn).
 
-    Returns:
-        Dictionary mapping each label -> number of discovered images.
+    Trả về:
+        Dictionary ánh xạ `nhãn -> số lượng ảnh tìm thấy`.
     """
     samples = discover_samples(raw_dir, allowed_labels=allowed_labels)
     if not samples:
@@ -91,7 +91,7 @@ def audit_dataset(
             + ", ".join(low_count_labels)
         )
 
-    # Render a grid (up to 6 columns wide) with 1 readable sample image per class.
+    # Vẽ lưới tối đa 6 cột, mỗi ô hiển thị 1 ảnh đọc được đại diện cho 1 lớp.
     cols = min(6, max(1, len(sorted_labels)))
     rows = math.ceil(len(sorted_labels) / cols)
     fig, axes = plt.subplots(rows, cols, figsize=(cols * 2.6, rows * 2.8))
@@ -111,7 +111,7 @@ def audit_dataset(
         ax.set_title(f"{label} (n={counts[label]})", fontsize=10)
         ax.axis("off")
 
-    # Hide unused trailing cells in the bottom row.
+    # Ẩn các ô trống thừa ở hàng cuối cùng.
     for ax in axes_flat[len(sorted_labels) :]:
         ax.axis("off")
 
@@ -125,7 +125,7 @@ def audit_dataset(
 
 
 def main() -> None:
-    """Command-line entry point (`python scripts/audit_dataset.py --raw-dir ...`)."""
+    """Điểm vào dòng lệnh (`python scripts/audit_dataset.py --raw-dir ...`)."""
     parser = argparse.ArgumentParser(
         description="Audit VSL dataset class counts and generate pose_reference.png."
     )

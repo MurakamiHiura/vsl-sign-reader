@@ -1,15 +1,14 @@
-"""Evaluate trained VSL models strictly on an independent held-out laptop CSV.
+"""Đánh giá mô hình VSL đã huấn luyện trên tập kiểm thử độc lập quay từ webcam laptop.
 
-Big picture:
-    Cross-validation scores measure accuracy on the public dataset, but real-world
-    webcam lighting, angles, and hand shapes are harder (domain shift).
-    After recording your own live test samples with `scripts/collect_landmarks.py`,
-    this script grades the frozen `models/vsl_model.joblib` on that brand-new
-    dataset and produces:
-      - `reports/laptop_evaluation_summary.json` (accuracy, Macro-F1, latency, top confused pairs)
-      - `reports/laptop_confusion_matrix.png` (visual heatmap showing which signs get mixed up)
-      - `reports/laptop_threshold_curve.csv` (accuracy vs. abstention curve)
-      - `reports/laptop_ablation_comparison.csv` (`raw` vs `normalized` vs `normalized_augmented`)
+Tổng quan:
+    Điểm kiểm định chéo (CV) đo chất lượng trên bộ dữ liệu công khai, nhưng ánh sáng,
+    góc camera và bàn tay thật ngoài đời khó hơn nhiều (chênh lệch miền dữ liệu).
+    Sau khi tự quay tập kiểm thử riêng bằng `scripts/collect_landmarks.py`, script
+    này chấm điểm file `models/vsl_model.joblib` đã đóng băng và xuất ra:
+      - `reports/laptop_evaluation_summary.json` (Accuracy, Macro-F1, độ trễ, top 5 cặp hay nhầm)
+      - `reports/laptop_confusion_matrix.png` (ma trận nhầm lẫn trực quan)
+      - `reports/laptop_threshold_curve.csv` (đường cong ngưỡng tin cậy)
+      - `reports/laptop_ablation_comparison.csv` (so sánh `raw`, `normalized`, `normalized_augmented`)
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ from pathlib import Path
 import joblib
 import matplotlib
 
-# Non-interactive backend so PNG generation works without a GUI window.
+# Dùng backend không cần giao diện đồ họa để xuất PNG ổn định.
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
@@ -39,7 +38,7 @@ from vsl.dataset import load_landmarks_csv
 from vsl.landmarks import normalize_landmarks, raw_landmarks_vector
 from vsl.modeling import ABLATION_MODES, THRESHOLDS, compute_threshold_curve
 
-# Cap single-sample latency benchmark to the first 100 test hands for speed.
+# Giới hạn đo tốc độ suy luận trên tối đa 100 mẫu đầu cho nhanh gọn.
 _BENCHMARK_LIMIT = 100
 
 
@@ -48,7 +47,7 @@ def _align_probabilities(
     model_classes: np.ndarray,
     target_classes: list[str],
 ) -> np.ndarray:
-    """Reorder a model's `predict_proba` columns to match `target_classes` order."""
+    """Sắp xếp lại các cột xác suất từ `predict_proba` cho khớp đúng thứ tự `target_classes`."""
     class_to_idx = {cls: idx for idx, cls in enumerate(target_classes)}
     aligned = np.zeros((len(probs), len(target_classes)), dtype=np.float64)
     for col_idx, raw_cls in enumerate(model_classes):
@@ -63,11 +62,7 @@ def _top_confused_pairs(
     y_pred: np.ndarray,
     limit: int = 5,
 ) -> list[dict[str, object]]:
-    """Find the most common `(true_letter -> wrong_predicted_letter)` mistakes.
-
-    Helpful for error analysis during presentation (e.g. showing why visually
-    similar signs like M/N or A/S are occasionally confused).
-    """
+    """Thống kê các cặp `(chữ_thật -> chữ_đoán_nhầm)` xuất hiện nhiều nhất để phân tích lỗi."""
     counts: Counter[tuple[str, str]] = Counter()
     for true_lbl, pred_lbl in zip(y_true, y_pred, strict=True):
         t_str = str(true_lbl)
@@ -83,7 +78,7 @@ def _top_confused_pairs(
 
 
 def _benchmark_mean_inference_ms(model: object, points: np.ndarray) -> float:
-    """Measure average end-to-end latency (normalize + predict_proba) in milliseconds."""
+    """Đo thời gian suy luận trung bình (chuẩn hóa + predict_proba) trên mỗi bàn tay (ms)."""
     sample_points = points[: min(len(points), _BENCHMARK_LIMIT)]
     if len(sample_points) == 0:
         return 0.0
@@ -102,10 +97,10 @@ def _save_confusion_matrix(
     out_path: Path,
     title: str,
 ) -> None:
-    """Plot and save a color-coded confusion matrix heatmap PNG.
+    """Vẽ và lưu ảnh ma trận nhầm lẫn (Confusion Matrix) dạng bản đồ nhiệt màu xanh dương.
 
-    Rows = true sign, Columns = predicted sign. Darker blue along the diagonal
-    means more correct predictions; off-diagonal cells show mistakes.
+    Hàng = nhãn thật, Cột = nhãn mô hình đoán. Màu xanh đậm nằm trên đường chéo
+    chính nghĩa là đoán đúng; các ô lệch khỏi đường chéo thể hiện lỗi nhầm lẫn.
     """
     n_classes = len(labels)
     fig_size = max(6.0, min(14.0, n_classes * 0.55 + 2.5))
@@ -154,7 +149,7 @@ def _evaluate_ablation_bundle(
     ablation_bundle_path: Path,
     out_csv: Path,
 ) -> tuple[bool, pd.DataFrame | None]:
-    """Compare the 3 saved ablation models (`raw`, `normalized`, `normalized_augmented`) on held-out data."""
+    """Chấm điểm cả 3 mô hình ablation (`raw`, `normalized`, `normalized_augmented`) trên tập test độc lập."""
     if not ablation_bundle_path.is_file():
         return False, None
 
@@ -204,15 +199,15 @@ def evaluate_held_out(
     models_dir: Path,
     reports_dir: Path,
 ) -> dict[str, object]:
-    """Run full held-out evaluation and write summary JSON, CSVs, and confusion matrix PNG.
+    """Chạy trọn bộ đánh giá độc lập và xuất file JSON tóm tắt, các bảng CSV và ảnh Confusion Matrix.
 
-    Args:
-        test_csv: Held-out landmark CSV collected from your own laptop webcam.
-        models_dir: Folder containing `vsl_model.joblib` (and optional `ablation_models.joblib`).
-        reports_dir: Folder where evaluation artifacts are saved.
+    Tham số:
+        test_csv: File CSV điểm mốc tự quay riêng trên laptop.
+        models_dir: Thư mục chứa `vsl_model.joblib` (và `ablation_models.joblib` nếu có).
+        reports_dir: Thư mục xuất báo cáo kết quả.
 
-    Returns:
-        Full evaluation summary dictionary (same structure written to JSON).
+    Trả về:
+        Dictionary chứa đầy đủ chỉ số đánh giá (giống nội dung ghi vào file JSON).
     """
     points, y_true, source_ids = load_landmarks_csv(test_csv)
     if len(points) == 0:
@@ -235,7 +230,7 @@ def evaluate_held_out(
     sklearn_version = str(bundle.get("sklearn_version", ""))
     cv_macro_f1 = float(bundle.get("cv_macro_f1", 0.0))
 
-    # Normalize every held-out hand and compute predicted probabilities across all classes.
+    # Chuẩn hóa từng mẫu test rồi lấy xác suất dự đoán cho toàn bộ các lớp.
     X_test = np.stack([normalize_landmarks(pt) for pt in points]).astype(np.float32, copy=False)
     aligned_probs = _align_probabilities(
         model.predict_proba(X_test),
@@ -350,7 +345,7 @@ def evaluate_held_out(
 
 
 def main() -> None:
-    """Command-line entry point (`python scripts/evaluate.py --test-csv ...`)."""
+    """Điểm vào dòng lệnh (`python scripts/evaluate.py --test-csv ...`)."""
     parser = argparse.ArgumentParser(
         description="Evaluate trained VSL model bundles on a held-out laptop test CSV."
     )

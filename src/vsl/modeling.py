@@ -1,16 +1,18 @@
-"""Grouped CV training, 4-model comparison, 3-stage ablation, and bundle export.
+"""Huấn luyện kiểm định chéo theo nhóm, so sánh 4 mô hình, thử nghiệm ablation và xuất gói mô hình.
 
-Big picture:
-    This is the core Machine Learning engine of the project. Given extracted
-    3D hand landmarks (each hand = 21 joints x 3 coordinates), this module:
-      1. Builds 4 different scikit-learn classifiers (KNN, RandomForest, SVM-RBF, MLP).
-      2. Evaluates all 4 fairly using **Grouped Cross-Validation** so images from
-         the same original photo/video never appear in both train and validation.
-      3. Runs a 3-stage **Ablation Study** (`raw` -> `normalized` -> `normalized_augmented`)
-         to prove our preprocessing and augmentation genuinely improve accuracy.
-      4. Tunes the **confidence threshold** (when to accept a letter vs. say "uncertain").
-      5. Saves the winning trained model into `models/vsl_model.joblib` and
-         human-readable metadata into `models/labels.json`.
+Tổng quan:
+    Đây là phần lõi Học máy (Machine Learning) của toàn bộ đồ án. Từ tập tọa độ
+    3D bàn tay đã trích xuất (mỗi mẫu = 21 khớp x 3 tọa độ), module này thực hiện:
+      1. Khởi tạo 4 thuật toán phân loại khác nhau của scikit-learn (KNN, RandomForest, SVM-RBF, MLP).
+      2. Chấm điểm công bằng cả 4 mô hình bằng **Kiểm định chéo theo nhóm (Grouped CV)**
+         để các khung hình/bản sao từ cùng một ảnh hoặc video gốc không bao giờ bị
+         tách sang cả hai phía train và validation (chống rò rỉ dữ liệu).
+      3. Chạy thử nghiệm **Ablation 3 mức** (`raw` -> `normalized` -> `normalized_augmented`)
+         để chứng minh bước chuẩn hóa và tăng cường dữ liệu thật sự làm tăng độ chính xác.
+      4. Chọn **ngưỡng tin cậy mặc định** (`default_threshold`) để biết khi nào chấp nhận
+         chữ cái và khi nào báo "Không chắc chắn".
+      5. Đóng gói mô hình thắng cuộc vào `models/vsl_model.joblib` và ghi thông tin
+         dễ đọc vào `models/labels.json`.
 """
 
 from __future__ import annotations
@@ -43,13 +45,13 @@ from vsl.landmarks import (
     raw_landmarks_vector,
 )
 
-# Tag stored inside the saved model file so we always know which feature math was used.
+# Nhãn phiên bản đặc trưng lưu kèm trong file mô hình để đảm bảo train và dự đoán dùng chung công thức.
 FEATURE_VERSION = "world_wrist_l2_v1"
 
-# Candidate confidence thresholds evaluated when choosing the default rejection gate.
+# Các mức ngưỡng tin cậy đem ra quét khi chọn ngưỡng từ chối mặc định.
 THRESHOLDS: tuple[float, ...] = (0.50, 0.60, 0.70, 0.80, 0.90)
 
-# The 3 feature modes compared in our ablation study.
+# 3 chế độ đặc trưng dùng để đối chứng trong thí nghiệm ablation.
 FeatureMode = Literal["raw", "normalized", "normalized_augmented"]
 ABLATION_MODES: tuple[FeatureMode, ...] = (
     "raw",
@@ -59,26 +61,26 @@ ABLATION_MODES: tuple[FeatureMode, ...] = (
 
 
 def build_candidate_models(random_state: int = 42) -> dict[str, BaseEstimator]:
-    """Create the 4 candidate machine-learning models we benchmark against each other.
+    """Khởi tạo 4 mô hình phân loại ứng viên để so sánh chọn ra mô hình tốt nhất.
 
-    Models compared:
-        - `knn`: K-Nearest Neighbors (k=5, distance-weighted) — classifies a hand
-          by finding the 5 most similar hands in training data.
-        - `random_forest`: Ensemble of 200 decision trees voting together.
-        - `svm_rbf`: Support Vector Machine with RBF kernel + probability calibration.
-        - `mlp`: Multi-Layer Perceptron neural network (2 hidden layers: 128 -> 64
-          neurons) with early stopping to prevent overfitting.
+    4 mô hình được so sánh:
+        - `knn`: K-Nearest Neighbors (k=5, có trọng số theo khoảng cách) — phân loại
+          bằng cách tìm 5 bàn tay giống nhất trong tập huấn luyện.
+        - `random_forest`: Rừng ngẫu nhiên gồm 200 cây quyết định cùng bỏ phiếu.
+        - `svm_rbf`: Support Vector Machine nhân RBF kèm hiệu chỉnh xác suất.
+        - `mlp`: Mạng nơ-ron đa tầng (2 lớp ẩn 128 -> 64 nơ-ron) có dừng sớm
+          (early stopping) để tránh học thuộc lòng (overfitting).
 
-    Note on `Pipeline([("scaler", StandardScaler()), ("clf", ...)])`:
-        KNN, SVM, and MLP work best when every feature column has mean 0 and
-        standard deviation 1. Putting `StandardScaler` inside a `Pipeline`
-        guarantees the scaler is fit ONLY on the training fold (zero data leakage).
+    Lưu ý về `Pipeline([("scaler", StandardScaler()), ("clf", ...)])`:
+        KNN, SVM và MLP hoạt động tốt nhất khi các cột đặc trưng có trung bình 0
+        và độ lệch chuẩn 1. Đặt `StandardScaler` vào trong `Pipeline` đảm bảo bộ
+        chuẩn hóa chỉ học từ tập train của từng fold (tuyệt đối không rò rỉ dữ liệu).
 
-    Args:
-        random_state: Fixed seed so every run produces reproducible scores.
+    Tham số:
+        random_state: Seed cố định để mỗi lần chạy cho ra cùng một kết quả.
 
-    Returns:
-        Dictionary mapping model name -> unfitted scikit-learn estimator.
+    Trả về:
+        Dictionary ánh xạ `tên_mô_hình -> đối_tượng_mô_hình_chưa_train`.
     """
     return {
         "knn": Pipeline(
@@ -94,9 +96,9 @@ def build_candidate_models(random_state: int = 42) -> dict[str, BaseEstimator]:
         "svm_rbf": Pipeline(
             [
                 ("scaler", StandardScaler()),
-                # scikit-learn 1.10 deprecates SVC(probability=True) (removed in 1.11);
-                # CalibratedClassifierCV(..., ensemble=False) is the official replacement
-                # that outputs calibrated class probabilities via predict_proba().
+                # scikit-learn 1.10 cảnh báo loại bỏ SVC(probability=True) ở bản 1.11;
+                # bọc bằng CalibratedClassifierCV(..., ensemble=False) là cách chuẩn
+                # để xuất xác suất dự đoán predict_proba() mà không sinh warning.
                 (
                     "clf",
                     CalibratedClassifierCV(
@@ -128,7 +130,7 @@ def build_candidate_models(random_state: int = 42) -> dict[str, BaseEstimator]:
 
 
 def _validate_points_array(points: np.ndarray) -> np.ndarray:
-    """Verify a batch of landmarks has shape `(N, 21, 3)` and cast to float32."""
+    """Kiểm tra mảng nhiều mẫu bàn tay có đúng kích thước `(N, 21, 3)` và ép sang float32."""
     arr = np.asarray(points, dtype=np.float32)
     if arr.ndim != 3 or arr.shape[1:] != (NUM_LANDMARKS, 3):
         raise ValueError(
@@ -143,22 +145,22 @@ def featurize_dataset(
     mode: FeatureMode,
     rng: np.random.Generator | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Turn raw `(N, 21, 3)` landmarks into a 2D feature matrix `X` and label array `y`.
+    """Biến đổi tập tọa độ `(N, 21, 3)` thành ma trận đặc trưng `X` và mảng nhãn `y`.
 
-    Three modes:
-        - `"raw"`: Flatten coordinates directly without normalization (shape `(N, 63)`).
-        - `"normalized"`: Wrist-center + L2-scale each hand (shape `(N, 63)`).
-        - `"normalized_augmented"`: Generate 4 variants per hand (original, mirrored,
-          2 rotated+jittered) and normalize every variant (shape `(4*N, 63)`).
+    3 chế độ:
+        - `"raw"`: Duỗi phẳng tọa độ thô, không chuẩn hóa -> kích thước `(N, 63)`.
+        - `"normalized"`: Dời gốc cổ tay + chia chuẩn L2 -> kích thước `(N, 63)`.
+        - `"normalized_augmented"`: Sinh 4 biến thể cho mỗi bàn tay (gốc, lật gương,
+          2 bản xoay+nhiễu) rồi chuẩn hóa tất cả -> kích thước `(4*N, 63)`.
 
-    Args:
-        points: Landmark tensor of shape `(N, 21, 3)`.
-        labels: 1D array of `N` class labels.
-        mode: Which feature pipeline to apply.
-        rng: Optional random generator used only for `"normalized_augmented"`.
+    Tham số:
+        points: Mảng tọa độ `(N, 21, 3)`.
+        labels: Mảng nhãn 1 chiều dài `N`.
+        mode: Chế độ trích đặc trưng.
+        rng: Bộ sinh số ngẫu nhiên (chỉ dùng cho `"normalized_augmented"`).
 
-    Returns:
-        `(X, y)` where `X` has shape `(M, 63)` and `y` has length `M`.
+    Trả về:
+        Cặp `(X, y)` với `X` kích thước `(M, 63)` và `y` dài `M`.
     """
     if mode not in ABLATION_MODES:
         raise ValueError(f"Unsupported feature mode: {mode!r}. Expected one of {ABLATION_MODES}")
@@ -184,7 +186,7 @@ def featurize_dataset(
         features = [normalize_landmarks(pt) for pt in pts_arr]
         return np.stack(features).astype(np.float32, copy=False), labels_arr.copy()
 
-    # "normalized_augmented": expand each sample into 4 realistic hand variants.
+    # Chế độ "normalized_augmented": nhân mỗi mẫu gốc thành 4 biến thể thực tế.
     generator = rng if rng is not None else np.random.default_rng(42)
     features = []
     out_labels = []
@@ -199,7 +201,7 @@ def featurize_dataset(
 
 
 def _can_stratify_mlp_validation(y: np.ndarray, validation_fraction: float) -> bool:
-    """Check if `y` has enough samples per class for MLP's internal 10% early-stopping split."""
+    """Kiểm tra xem `y` có đủ mẫu mỗi lớp để MLP tự tách 10% làm tập dừng sớm hay không."""
     _, counts = np.unique(y, return_counts=True)
     n_classes = len(counts)
     n_samples = len(y)
@@ -215,14 +217,13 @@ def _fit_estimator(
     X_train: np.ndarray,
     y_train: np.ndarray,
 ) -> BaseEstimator:
-    """Clone and train an estimator safely, even on very small test datasets.
+    """Tạo bản sao và huấn luyện mô hình an toàn ngay cả trên tập dữ liệu rất nhỏ.
 
-    Why this helper exists:
-        On small datasets (such as unit tests with 10 samples), MLP's
-        `early_stopping=True` or `CalibratedClassifierCV`'s default 5-fold
-        calibration can crash if a class has fewer than 5 samples. This helper
-        automatically adjusts those parameters only when the fold is tiny, while
-        keeping full behavior on the real 3,204-sample dataset.
+    Tại sao cần hàm bọc này:
+        Trên các tập nhỏ (như khi chạy unit test chỉ có 10 mẫu), tính năng
+        `early_stopping=True` của MLP hoặc 5-fold calibration của SVM có thể báo
+        lỗi nếu một lớp có ít hơn 5 mẫu. Hàm này tự điều chỉnh tham số khi gặp
+        fold quá nhỏ, còn trên tập thật 3.204 mẫu thì giữ nguyên cấu hình đầy đủ.
     """
     est = clone(estimator)
     _, class_counts = np.unique(y_train, return_counts=True)
@@ -258,7 +259,7 @@ def _fit_estimator(
     try:
         est.fit(X_train, y_train)
     except ValueError as exc:
-        # Fallback if MLP's internal stratified split still fails on an edge-case fold.
+        # Dự phòng nếu bước chia tập dừng sớm nội bộ của MLP vẫn lỗi trên fold đặc biệt.
         msg = str(exc).lower()
         split_error = (
             "least populated class" in msg
@@ -288,14 +289,14 @@ def _splits_are_valid(
     labels: np.ndarray,
     source_ids: np.ndarray,
 ) -> bool:
-    """Verify every cross-validation fold has no empty sides and zero source_id overlap."""
+    """Kiểm tra mọi fold đều có dữ liệu ở cả 2 phía và không trùng bất kỳ `source_id` nào."""
     if not splits:
         return False
     multi_class = len(np.unique(labels)) >= 2
     for train_idx, val_idx in splits:
         if len(train_idx) == 0 or len(val_idx) == 0:
             return False
-        # Strict leakage check: no source_id can appear in both train and validation.
+        # Kiểm tra chống rò rỉ nghiêm ngặt: không source_id nào được nằm ở cả train và val.
         if not set(source_ids[train_idx]).isdisjoint(set(source_ids[val_idx])):
             return False
         if multi_class and len(np.unique(labels[train_idx])) < 2:
@@ -309,13 +310,12 @@ def _make_group_splits(
     n_splits: int = 5,
     random_state: int = 42,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Build reproducible grouped cross-validation splits with zero data leakage.
+    """Chia các fold kiểm định chéo theo nhóm sao cho tái lập được và không rò rỉ dữ liệu.
 
-    How it works:
-        First tries `StratifiedGroupKFold`, which balances class counts across
-        all 5 folds while keeping all frames/copies with the same `source_id`
-        strictly in one fold. If a tiny dataset cannot be stratified, falls back
-        to standard `GroupKFold`.
+    Cách hoạt động:
+        Ưu tiên `StratifiedGroupKFold` để cân bằng tỷ lệ các chữ cái ở cả 5 fold
+        đồng thời giữ các mẫu có chung `source_id` ở cùng một phía. Nếu tập dữ liệu
+        quá nhỏ không phân tầng được thì tự lùi về `GroupKFold`.
     """
     if n_splits < 2:
         raise ValueError(f"n_splits must be at least 2, got {n_splits}")
@@ -362,22 +362,22 @@ def _evaluate_models_on_splits(
     mode: FeatureMode,
     random_state: int,
 ) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
-    """Train and score each model across every CV fold, collecting out-of-fold probabilities.
+    """Huấn luyện và chấm điểm từng mô hình qua tất cả các fold, gom xác suất out-of-fold.
 
-    Key anti-leakage rule:
-        Augmentation (`normalized_augmented`) is applied ONLY to `train_idx`.
-        Validation samples (`val_idx`) are evaluated cleanly with `normalized`
-        (or `raw` when `mode == "raw"`), never augmented.
+    Nguyên tắc chống rò rỉ quan trọng:
+        Tăng cường dữ liệu (`normalized_augmented`) CHỈ áp dụng cho tập `train_idx`.
+        Tập kiểm định (`val_idx`) chỉ được chuẩn hóa sạch (`normalized`, hoặc `raw`
+        nếu `mode == "raw"`), tuyệt đối không nhân bản.
 
-    Returns:
-        - `scores_df`: Table sorted best-first by `macro_f1`, then `accuracy`.
-        - `oof_probs`: Dict mapping `model_name -> (N, num_classes)` out-of-fold
-          probability matrix (every row was predicted by a fold that never saw it).
+    Trả về:
+        - `scores_df`: Bảng điểm sắp xếp tốt nhất lên đầu theo `macro_f1`, rồi `accuracy`.
+        - `oof_probs`: Dict ánh xạ `tên_mô_hình -> ma trận xác suất (N, số_lớp)` mà
+          mỗi dòng đều được dự đoán bởi fold chưa từng thấy mẫu đó lúc train.
     """
     classes = [str(c) for c in sorted(np.unique(labels))]
     class_to_idx = {cls: idx for idx, cls in enumerate(classes)}
     n_samples = len(labels)
-    # Never augment validation samples; only normalize them.
+    # Tuyệt đối không tăng cường tập validation; chỉ chuẩn hóa.
     val_mode: FeatureMode = "raw" if mode == "raw" else "normalized"
 
     oof_probs: dict[str, np.ndarray] = {
@@ -386,7 +386,7 @@ def _evaluate_models_on_splits(
     }
 
     for fold_idx, (train_idx, val_idx) in enumerate(splits):
-        # Give each fold its own deterministic random stream for augmentation.
+        # Mỗi fold có bộ sinh số ngẫu nhiên riêng nhưng cố định theo seed.
         fold_rng = np.random.default_rng(random_state + fold_idx)
         X_train, y_train = featurize_dataset(
             points[train_idx], labels[train_idx], mode=mode, rng=fold_rng
@@ -398,13 +398,13 @@ def _evaluate_models_on_splits(
         for model_name, template in models.items():
             est = _fit_estimator(template, X_train, y_train)
             fold_probs = est.predict_proba(X_val)
-            # Align fold probability columns to the global sorted `classes` order.
+            # Căn chỉnh thứ tự cột xác suất của fold theo danh sách `classes` toàn cục.
             aligned = np.zeros((len(val_idx), len(classes)), dtype=np.float64)
             for col_idx, cls in enumerate(est.classes_):
                 aligned[:, class_to_idx[str(cls)]] = fold_probs[:, col_idx]
             oof_probs[model_name][val_idx] = aligned
 
-    # Compute overall Accuracy and Macro-F1 from the combined out-of-fold predictions.
+    # Tính Accuracy và Macro-F1 tổng thể từ toàn bộ dự đoán out-of-fold.
     rows: list[dict[str, object]] = []
     for model_name in models:
         probs = oof_probs[model_name]
@@ -426,7 +426,7 @@ def _evaluate_models_on_splits(
             }
         )
 
-    # Sort models so row 0 is always the winner (highest Macro-F1).
+    # Xếp hạng sao cho dòng 0 luôn là mô hình thắng cuộc (Macro-F1 cao nhất).
     scores_df = (
         pd.DataFrame(rows, columns=["model", "accuracy", "macro_f1"])
         .sort_values(
@@ -443,7 +443,7 @@ def _validate_cv_inputs(
     labels: np.ndarray,
     source_ids: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Validate that `points`, `labels`, and `source_ids` are non-empty and aligned."""
+    """Kiểm tra `points`, `labels` và `source_ids` không rỗng và có cùng số lượng mẫu."""
     pts_arr = _validate_points_array(points)
     labels_arr = np.asarray(labels, dtype=str)
     groups_arr = np.asarray(source_ids, dtype=str)
@@ -466,18 +466,18 @@ def run_grouped_cv(
     n_splits: int = 5,
     random_state: int = 42,
 ) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
-    """Run leak-free 5-fold grouped cross-validation comparing all 4 candidate models.
+    """Chạy kiểm định chéo 5-fold theo nhóm (không rò rỉ dữ liệu) để so sánh cả 4 mô hình.
 
-    Args:
-        points: Landmark tensor of shape `(N, 21, 3)`.
-        labels: 1D array of class labels.
-        source_ids: 1D array of source group IDs (prevents photo/video leakage).
-        mode: Feature mode (`"raw"`, `"normalized"`, or `"normalized_augmented"`).
-        n_splits: Number of CV folds (default: 5).
-        random_state: Random seed for reproducibility.
+    Tham số:
+        points: Mảng tọa độ `(N, 21, 3)`.
+        labels: Mảng nhãn 1 chiều.
+        source_ids: Mảng mã nhóm ảnh/video gốc.
+        mode: Chế độ đặc trưng (`"raw"`, `"normalized"`, hoặc `"normalized_augmented"`).
+        n_splits: Số fold kiểm định chéo (mặc định: 5).
+        random_state: Seed cố định.
 
-    Returns:
-        `(scores_df, oof_probs)` ranking KNN, RandomForest, SVM-RBF, and MLP.
+    Trả về:
+        `(scores_df, oof_probs)` xếp hạng KNN, RandomForest, SVM-RBF và MLP.
     """
     if mode not in ABLATION_MODES:
         raise ValueError(f"Unsupported feature mode: {mode!r}. Expected one of {ABLATION_MODES}")
@@ -500,15 +500,15 @@ def run_ablation_cv(
     n_splits: int = 5,
     random_state: int = 42,
 ) -> pd.DataFrame:
-    """Compare `raw`, `normalized`, and `normalized_augmented` on the exact same folds.
+    """So sánh 3 chế độ `raw`, `normalized`, `normalized_augmented` trên cùng 5 fold giống hệt nhau.
 
-    Why this matters:
-        This is our scientific ablation study. By keeping the model (`mlp`) and
-        the 5 folds identical and only changing the preprocessing step, we measure
-        the exact accuracy gain from wrist+scale normalization and augmentation.
+    Ý nghĩa khoa học:
+        Giữ cố định mô hình thắng cuộc (`mlp`) và 5 fold chia nhóm, chỉ thay đổi
+        bước tiền xử lý để đo chính xác mức tăng độ chính xác nhờ chuẩn hóa cổ tay
+        và tăng cường dữ liệu 3D.
 
-    Returns:
-        DataFrame with columns `["mode", "model", "accuracy", "macro_f1"]`.
+    Trả về:
+        DataFrame gồm các cột `["mode", "model", "accuracy", "macro_f1"]`.
     """
     candidates = build_candidate_models(random_state=random_state)
     if model_name not in candidates:
@@ -551,11 +551,11 @@ def fit_full_model(
     mode: FeatureMode,
     random_state: int = 42,
 ) -> BaseEstimator:
-    """Train the winning model on 100% of the training dataset for production export.
+    """Huấn luyện mô hình thắng cuộc trên 100% tập train để xuất ra dùng thật trên web.
 
-    After cross-validation has selected the best model (`mlp`) and measured honest
-    metrics, we train one final model on all available training data so the live
-    web app gets maximum accuracy.
+    Sau khi kiểm định chéo đã chọn ra mô hình tốt nhất (`mlp`) và đo được số liệu
+    trung thực, ta huấn luyện một bản cuối cùng trên toàn bộ dữ liệu hiện có để
+    đạt độ chính xác cao nhất khi chạy webcam.
     """
     candidates = build_candidate_models(random_state=random_state)
     if model_name not in candidates:
@@ -577,18 +577,18 @@ def compute_threshold_curve(
     classes: list[str],
     thresholds: Sequence[float] = THRESHOLDS,
 ) -> pd.DataFrame:
-    """Measure the trade-off between accuracy and "uncertain" abstention at each threshold.
+    """Đo sự đánh đổi giữa độ chính xác và tỷ lệ báo "Không chắc chắn" ở từng mức ngưỡng tin cậy.
 
-    Plain-English explanation:
-        When the model's top probability is below `threshold`, the app refuses to
-        guess and displays "?" (uncertain) instead of typing a wrong letter.
-        Higher threshold -> fewer mistakes on accepted letters, but more "?" abstentions.
+    Giải thích dễ hiểu:
+        Khi xác suất cao nhất của mô hình nhỏ hơn `threshold`, ứng dụng sẽ từ chối
+        đoán bừa và hiện dấu "?" thay vì ghi nhầm chữ sai. Ngưỡng càng cao thì chữ
+        được nhận càng chính xác, nhưng tỷ lệ báo "?" cũng tăng lên.
 
-    Columns computed for each threshold (0.50, 0.60, 0.70, 0.80, 0.90):
-        - `accepted_rate`: Fraction of hands where confidence >= threshold.
-        - `abstention_rate`: Fraction rejected as "uncertain" (`1 - accepted_rate`).
-        - `accepted_accuracy`: Accuracy among only the accepted predictions.
-        - `overall_accuracy`: Correct AND accepted divided by total samples.
+    Các cột tính cho từng ngưỡng (0.50, 0.60, 0.70, 0.80, 0.90):
+        - `accepted_rate`: Tỷ lệ mẫu vượt ngưỡng được chấp nhận.
+        - `abstention_rate`: Tỷ lệ mẫu bị từ chối báo "Không chắc chắn" (`1 - accepted_rate`).
+        - `accepted_accuracy`: Độ chính xác tính riêng trên các mẫu được chấp nhận.
+        - `overall_accuracy`: Tỷ lệ mẫu vừa đúng vừa vượt ngưỡng trên tổng số mẫu.
     """
     y_arr = np.asarray(y_true, dtype=str)
     probs_arr = np.asarray(probs, dtype=np.float64)
@@ -649,13 +649,12 @@ def select_default_threshold(
     curve_df: pd.DataFrame,
     fallback: float = 0.70,
 ) -> float:
-    """Automatically pick the best default confidence threshold from the CV curve.
+    """Tự động chọn ngưỡng tin cậy mặc định tối ưu từ bảng đường cong CV.
 
-    Rule:
-        Among all thresholds that still accept at least 70% of hands
-        (`accepted_rate >= 0.70`), pick the one with the highest `accepted_accuracy`
-        (breaking ties in favor of the higher threshold). If none reach 70%,
-        fall back to `0.70`.
+    Quy tắc:
+        Trong số các ngưỡng vẫn chấp nhận tối thiểu 70% số mẫu (`accepted_rate >= 0.70`),
+        chọn ngưỡng cho `accepted_accuracy` cao nhất (nếu bằng nhau thì ưu tiên ngưỡng cao hơn).
+        Nếu không có ngưỡng nào đạt tỷ lệ chấp nhận 70%, lùi về `0.70`.
     """
     required = {"threshold", "accepted_rate", "accepted_accuracy"}
     missing = required - set(curve_df.columns)
@@ -682,14 +681,13 @@ def save_model_bundle(
     default_threshold: float,
     cv_macro_f1: float,
 ) -> None:
-    """Save the trained model + metadata to disk for the FastAPI backend to load.
+    """Lưu gói mô hình đã huấn luyện cùng siêu dữ liệu xuống đĩa cho backend FastAPI nạp.
 
-    Writes two files:
-        1. `bundle_path` (`models/vsl_model.joblib`): Binary joblib file containing
-           the fitted scikit-learn model plus metadata (classes, threshold, versions).
-        2. `labels_path` (`models/labels.json`): Human-readable JSON summary so
-           anyone (or other scripts) can inspect the model's classes and metrics
-           without unpickling Python objects.
+    Ghi ra 2 file:
+        1. `bundle_path` (`models/vsl_model.joblib`): File nhị phân chứa đối tượng
+           mô hình scikit-learn kèm danh sách lớp, ngưỡng mặc định và phiên bản thư viện.
+        2. `labels_path` (`models/labels.json`): File JSON dễ đọc giúp người dùng
+           và các script khác xem nhanh danh sách 39 lớp và điểm số mà không cần unpickle.
     """
     bundle_p = Path(bundle_path)
     labels_p = Path(labels_path)

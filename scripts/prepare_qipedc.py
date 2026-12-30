@@ -1,15 +1,14 @@
-"""Prepare static VSL alphabet + digit frame dataset from the Kaggle QIPEDC video archive.
+"""Cắt ảnh khung hình bảng chữ cái và chữ số VSL tĩnh từ bộ video Kaggle QIPEDC.
 
-Big picture:
-    The Kaggle QIPEDC dataset contains studio `.mp4` videos of Vietnamese Sign
-    Language across 3 regional dialects (B = Bắc/North, N = Nam/South, T = Trung/Central),
-    including 23 base letters, 6 accented vowels (Ă, Â, Ê, Ô, Ơ, Ư), and 10 digits (0–9).
+Tổng quan:
+    Bộ dữ liệu Kaggle QIPEDC (Bộ GD&ĐT) gồm các video `.mp4` quay trong phòng thu
+    cho Ngôn ngữ Ký hiệu Việt Nam ở cả 3 miền (B = Bắc, N = Nam, T = Trung), có đủ
+    23 chữ cái gốc, 6 nguyên âm có dấu (`Ă, Â, Ê, Ô, Ơ, Ư`) và 10 chữ số (`0–9`).
 
-    Because our classifier recognizes static hand shapes (fingerspelling), this
-    script reads `Dataset/Labels/label.csv`, filters for those 39 static signs,
-    and extracts 20 evenly spaced frames from the steady middle 30%–70% of each
-    video (ignoring the beginning/end where the signer is raising or lowering
-    their hand), saving them into clean class folders `data/raw/qipedc_vsl/<LABEL>/`.
+    Vì mô hình của đồ án nhận diện dáng tay tĩnh (đánh vần), script này đọc file
+    `Dataset/Labels/label.csv`, lọc ra đúng 39 ký hiệu tĩnh rồi cắt 20 khung hình
+    đều nhau ở đoạn giữa ổn định (30%–70% thời lượng video, bỏ đoạn đầu/cuối đang
+    giơ hoặc hạ tay), lưu thành thư mục theo lớp `data/raw/qipedc_vsl/<NHÃN>/`.
 """
 
 from __future__ import annotations
@@ -23,13 +22,13 @@ import cv2
 import numpy as np
 import pandas as pd
 
-# Make `src/vsl` importable when running this script directly.
+# Cho phép import `src/vsl` khi chạy trực tiếp script.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-# The 39 static VSL classes supported by this project: 23 + 6 + 10 = 39.
+# Đủ 39 lớp ký hiệu VSL tĩnh của đồ án: 23 + 6 + 10 = 39.
 BASE_23_LETTERS = [
     "a", "b", "c", "d", "đ", "e", "g", "h", "i", "k", "l", "m",
     "n", "o", "p", "q", "r", "s", "t", "u", "v", "x", "y",
@@ -37,17 +36,17 @@ BASE_23_LETTERS = [
 ACCENTED_6_VOWELS = ["ă", "â", "ê", "ô", "ơ", "ư"]
 DIGITS_10 = [str(d) for d in range(10)]
 
-# Matches regional suffixes at the end of QIPEDC filenames (e.g. `D0001B.mp4`).
+# Nhận diện hậu tố vùng miền cuối tên video QIPEDC (ví dụ `D0001B.mp4`).
 REGION_SUFFIX_RE = re.compile(r"([BNT])\.mp4$", re.IGNORECASE)
 
 
 def canonicalize_qipedc_label(raw_label: str) -> str | None:
-    """Map raw QIPEDC `label.csv` text to a clean uppercase VSL class, or `None` to skip.
+    """Chuẩn hóa cột `LABEL` trong `label.csv` thành nhãn VSL viết hoa, hoặc `None` để bỏ qua.
 
-    Example:
+    Ví dụ:
         `"0 (số không)"` -> `"0"`
         `"đ"`            -> `"Đ"`
-        `"xin chào"`     -> `None` (dynamic word, not a static letter/digit)
+        `"xin chào"`     -> `None` (từ động, không phải chữ cái/chữ số tĩnh)
     """
     text = str(raw_label).strip().lower()
     if text == "0 (số không)":
@@ -60,13 +59,13 @@ def canonicalize_qipedc_label(raw_label: str) -> str | None:
 
 
 def extract_region(video_name: str) -> str:
-    """Read the regional dialect tag (`'B'`, `'N'`, `'T'`, or `'ALL'`) from a video filename."""
+    """Đọc ký hiệu vùng miền (`'B'`, `'N'`, `'T'` hoặc `'ALL'`) từ tên file video."""
     match = REGION_SUFFIX_RE.search(video_name.strip())
     return match.group(1).upper() if match else "ALL"
 
 
 def save_image_bgr(path: Path, image: np.ndarray) -> None:
-    """Save an OpenCV BGR image safely even when folder names contain Vietnamese accents."""
+    """Lưu ảnh BGR ra file `.jpg` an toàn kể cả khi tên thư mục có dấu tiếng Việt trên Windows."""
     path.parent.mkdir(parents=True, exist_ok=True)
     ok, buf = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
     if not ok:
@@ -84,20 +83,20 @@ def prepare_qipedc_frames(
     start_ratio: float = 0.30,
     end_ratio: float = 0.70,
 ) -> dict[str, int]:
-    """Extract steady middle-window video frames into `out_dir/<LABEL>/*.jpg`.
+    """Trích các khung hình đoạn giữa ổn định từ video QIPEDC và lưu vào `out_dir/<NHÃN>/*.jpg`.
 
-    Args:
-        archive_dir: Folder containing extracted Kaggle QIPEDC (`Dataset/Labels`, `Dataset/Videos`).
-        out_dir: Output folder-per-class image directory.
-        include_digits: Whether to include digits `0–9`.
-        include_accented: Whether to include `Ă, Â, Ê, Ô, Ơ, Ư`.
-        region: Dialect filter (`"all"`, `"B"`, `"N"`, or `"T"`).
-        frames_per_video: Number of frames sampled per video (default: 20).
-        start_ratio: Start of steady hold window as fraction of video length (0.30 = 30%).
-        end_ratio: End of steady hold window as fraction of video length (0.70 = 70%).
+    Tham số:
+        archive_dir: Thư mục đã giải nén bộ Kaggle QIPEDC (`Dataset/Labels`, `Dataset/Videos`).
+        out_dir: Thư mục đầu ra chia sẵn từng thư mục con theo nhãn.
+        include_digits: Có lấy các chữ số `0–9` không.
+        include_accented: Có lấy 6 nguyên âm có dấu `Ă, Â, Ê, Ô, Ơ, Ư` không.
+        region: Lọc theo miền (`"all"`, `"B"`, `"N"`, `"T"`).
+        frames_per_video: Số khung hình cắt từ mỗi video (mặc định: 20).
+        start_ratio: Tỷ lệ bắt đầu đoạn giữ dáng tay (0.30 = 30% thời lượng video).
+        end_ratio: Tỷ lệ kết thúc đoạn giữ dáng tay (0.70 = 70% thời lượng video).
 
-    Returns:
-        Dictionary mapping each class label -> total frames saved.
+    Trả về:
+        Dictionary ánh xạ `nhãn -> tổng số khung hình đã lưu`.
     """
     label_csv = archive_dir / "Dataset" / "Labels" / "label.csv"
     videos_dir = archive_dir / "Dataset" / "Videos"
@@ -117,7 +116,7 @@ def prepare_qipedc_frames(
     df = df[df["canonical"].isin(allowed)].copy()
     df["region"] = df["VIDEO"].astype(str).map(extract_region)
 
-    # Optionally keep only one regional dialect (falling back to any available video if absent).
+    # Nếu chỉ định 1 miền cụ thể thì ưu tiên video miền đó (nếu thiếu thì lấy video sẵn có).
     region_norm = region.strip().upper()
     if region_norm != "ALL":
         selected_rows = []
@@ -131,7 +130,7 @@ def prepare_qipedc_frames(
     counts: dict[str, int] = {}
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Open each video and sample evenly spaced frame indices between start_ratio and end_ratio.
+    # Mở từng video và lấy mẫu các chỉ số khung hình cách đều giữa start_ratio và end_ratio.
     for _, row in df.sort_values(["canonical", "VIDEO"]).iterrows():
         label = str(row["canonical"])
         video_name = str(row["VIDEO"]).strip()
@@ -174,7 +173,7 @@ def prepare_qipedc_frames(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Define and parse CLI flags for `scripts/prepare_qipedc.py`."""
+    """Khai báo và phân tích các tham số dòng lệnh cho `scripts/prepare_qipedc.py`."""
     parser = argparse.ArgumentParser(
         description="Extract static VSL alphabet & digit frames from Kaggle QIPEDC archive."
     )
@@ -218,7 +217,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point returning exit code 0 on success."""
+    """Điểm vào dòng lệnh, trả về mã thoát 0 khi thành công."""
     args = parse_args(argv)
     prepare_qipedc_frames(
         archive_dir=args.archive_dir,

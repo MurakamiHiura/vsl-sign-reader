@@ -1,13 +1,12 @@
-"""MediaPipe HandLandmarker wrapper for extracting 3D metric world landmarks.
+"""Lớp bọc MediaPipe HandLandmarker để trích xuất 21 điểm mốc 3D theo đơn vị mét.
 
-Big picture:
-    MediaPipe is Google's pre-trained hand-tracking library. Given any photo of
-    a hand, it finds 21 3D hand joints (wrist + 4 joints per finger) in real-world
-    meters (`hand_world_landmarks`). This module wraps MediaPipe in a clean Python
-    class used by:
-      - `scripts/extract_landmarks.py` (offline dataset preparation)
-      - `scripts/collect_landmarks.py` (laptop webcam test-set collection)
-      - `app/main.py` (`POST /predict-image` fallback when uploading a photo)
+Tổng quan:
+    MediaPipe là thư viện theo dõi bàn tay đã được Google huấn luyện sẵn. Khi đưa
+    vào bất kỳ ảnh bàn tay nào, MediaPipe tìm ra 21 khớp tay 3D (`hand_world_landmarks`,
+    đơn vị mét). Module này đóng gói MediaPipe thành lớp Python gọn gàng, dùng cho:
+      - `scripts/extract_landmarks.py` (trích xuất dữ liệu huấn luyện)
+      - `scripts/collect_landmarks.py` (quay tập kiểm thử bằng webcam laptop)
+      - `app/main.py` (API `POST /predict-image` khi người dùng tải ảnh lên)
 """
 
 from __future__ import annotations
@@ -22,19 +21,18 @@ from mediapipe.tasks.python.vision import HandLandmarker, HandLandmarkerOptions,
 
 from vsl.landmarks import NUM_LANDMARKS
 
-# Re-export the `vision` module so unit tests can mock `HandLandmarker` cleanly.
+# Xuất lại module `vision` để các bài kiểm thử (unit test) có thể giả lập `HandLandmarker`.
 from mediapipe.tasks.python import vision  # noqa: F401
 
 
 class HandWorldExtractor:
-    """Context-managed wrapper around MediaPipe HandLandmarker.
+    """Lớp hỗ trợ `with ... as ...` để trích xuất mảng float32 `(21, 3)` điểm mốc 3D bàn tay.
 
-    Usage:
+    Cách dùng:
         with HandWorldExtractor(Path("static/models/hand_landmarker.task")) as ext:
-            points = ext.extract_from_bgr(bgr_image)  # returns (21, 3) array or None
+            points = ext.extract_from_bgr(bgr_image)  # trả về mảng (21, 3) hoặc None
 
-    Using `with ... as ...` guarantees the underlying C++ MediaPipe resources
-    are freed automatically when done.
+    Dùng khối `with` đảm bảo bộ nhớ C++ của MediaPipe được giải phóng sạch sau khi xong.
     """
 
     def __init__(
@@ -43,19 +41,19 @@ class HandWorldExtractor:
         min_hand_detection_confidence: float = 0.5,
         num_hands: int = 1,
     ) -> None:
-        """Load the `.task` MediaPipe model file into memory.
+        """Nạp file trọng số `.task` của MediaPipe vào bộ nhớ.
 
-        Args:
-            model_path: Path to `hand_landmarker.task` downloaded by `setup_assets.py`.
-            min_hand_detection_confidence: Minimum score (0..1) required to accept a hand.
-            num_hands: Maximum number of hands to detect per image (VSL letters use 1).
+        Tham số:
+            model_path: Đường dẫn tới `hand_landmarker.task` (tải bằng `setup_assets.py`).
+            min_hand_detection_confidence: Độ tin cậy tối thiểu (0..1) để công nhận có bàn tay.
+            num_hands: Số bàn tay tối đa phát hiện trong mỗi ảnh (chữ cái VSL dùng 1 tay).
         """
         path = Path(model_path)
         if not path.is_file():
             raise FileNotFoundError(f"HandLandmarker model not found: {path}")
 
-        # Pass the raw bytes buffer instead of a file path string so Windows
-        # folders with non-ASCII/Vietnamese characters never fail inside C++.
+        # Nạp bằng mảng byte (buffer) thay vì truyền chuỗi đường dẫn để thư mục
+        # Windows có dấu tiếng Việt không bao giờ làm lỗi thư viện C++ bên dưới.
         options = HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_buffer=path.read_bytes()),
             running_mode=RunningMode.IMAGE,
@@ -67,34 +65,34 @@ class HandWorldExtractor:
         )
 
     def __enter__(self) -> HandWorldExtractor:
-        """Enter `with` block and return this extractor instance."""
+        """Vào khối `with` và trả về chính đối tượng extractor này."""
         return self
 
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
-        """Exit `with` block and release MediaPipe resources."""
+        """Thoát khối `with` và tự động đóng tài nguyên MediaPipe."""
         self.close()
 
     def close(self) -> None:
-        """Release underlying MediaPipe HandLandmarker C++ resources safely."""
+        """Giải phóng tài nguyên C++ của MediaPipe HandLandmarker một cách an toàn."""
         if self._landmarker is not None:
             self._landmarker.close()
             self._landmarker = None
 
     def extract_from_bgr(self, bgr_image: np.ndarray) -> np.ndarray | None:
-        """Detect one hand in an OpenCV BGR image and return its 21x3 3D coordinates.
+        """Phát hiện 1 bàn tay trong ảnh màu BGR của OpenCV và trả về tọa độ 3D `(21, 3)`.
 
-        Steps:
-            1. Validate the input image has shape (height, width, 3).
-            2. Convert color order from OpenCV's BGR to MediaPipe's RGB.
-            3. Run MediaPipe HandLandmarker detection.
-            4. Extract the first detected hand's `hand_world_landmarks` (3D meters).
+        Các bước xử lý:
+            1. Kiểm tra ảnh đầu vào có đúng kích thước 3 chiều `(cao, rộng, 3)`.
+            2. Đổi hệ màu từ BGR (OpenCV) sang RGB (MediaPipe).
+            3. Chạy `HandLandmarker.detect()` để tìm bàn tay.
+            4. Lấy 21 điểm `hand_world_landmarks` (đơn vị mét) của bàn tay đầu tiên.
 
-        Args:
-            bgr_image: OpenCV color image as a uint8 NumPy array of shape (H, W, 3).
+        Tham số:
+            bgr_image: Ảnh màu OpenCV kiểu uint8 kích thước `(H, W, 3)`.
 
-        Returns:
-            Float32 NumPy array of shape `(21, 3)` if a valid hand is found,
-            or `None` if no hand is detected.
+        Trả về:
+            Mảng numpy float32 kích thước `(21, 3)` nếu tìm thấy bàn tay hợp lệ,
+            hoặc `None` nếu không phát hiện được bàn tay.
         """
         if self._landmarker is None:
             raise RuntimeError("HandWorldExtractor is closed")
@@ -106,14 +104,14 @@ class HandWorldExtractor:
         ):
             raise ValueError("Expected non-empty BGR image with shape (H, W, 3)")
 
-        # OpenCV stores pixels as Blue-Green-Red; MediaPipe expects Red-Green-Blue.
+        # OpenCV lưu thứ tự kênh màu Xanh dương-Xanh lá-Đỏ (BGR); MediaPipe cần RGB.
         rgb = np.ascontiguousarray(cv2.cvtColor(bgr_image, cv2.COLOR_BGR2RGB), dtype=np.uint8)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         result = self._landmarker.detect(mp_image)
         if not result.hand_world_landmarks:
             return None
 
-        # Take the primary detected hand and verify all 21 joints are finite numbers.
+        # Lấy bàn tay chính đầu tiên và kiểm tra đủ 21 khớp số hữu hạn.
         world_landmarks = result.hand_world_landmarks[0]
         if len(world_landmarks) != NUM_LANDMARKS:
             return None

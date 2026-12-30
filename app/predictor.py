@@ -1,11 +1,11 @@
-"""Production model bundle loader and landmark inference wrapper.
+"""Bộ nạp gói mô hình đã huấn luyện và chạy dự đoán ký hiệu từ tọa độ bàn tay.
 
-Big picture:
-    When the FastAPI server starts, it loads `models/vsl_model.joblib` once into
-    a `VSLPredictor` object. Every time the browser sends 21x3 hand landmarks to
-    `POST /predict`, `VSLPredictor.predict_landmarks()` normalizes them using the
-    exact same math used during training, asks the MLP classifier for probabilities
-    over all 39 classes, checks the confidence threshold, and returns the top-3 result.
+Tổng quan:
+    Khi server FastAPI khởi động, nó nạp file `models/vsl_model.joblib` đúng 1 lần
+    vào đối tượng `VSLPredictor`. Mỗi khi trình duyệt gửi 21x3 điểm mốc lên
+    `POST /predict`, `VSLPredictor.predict_landmarks()` chuẩn hóa tọa độ theo đúng
+    công thức lúc train, gọi mô hình MLP tính xác suất cho cả 39 lớp, kiểm tra
+    ngưỡng tin cậy rồi trả về Top-3 dự đoán cùng thời gian xử lý.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from typing import Any
 import joblib
 import numpy as np
 
-# Make `src/vsl` importable when running the backend directly.
+# Đảm bảo import được `src/vsl` khi chạy trực tiếp backend.
 _SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
@@ -30,7 +30,7 @@ from vsl.landmarks import normalize_landmarks
 
 
 def _validate_threshold(value: float) -> float:
-    """Verify a confidence threshold is a real number in [0.0, 1.0]."""
+    """Kiểm tra ngưỡng tin cậy phải là số thực hữu hạn nằm trong khoảng [0.0, 1.0]."""
     thr = float(value)
     if not math.isfinite(thr) or thr < 0.0 or thr > 1.0:
         raise ValueError(f"threshold must be finite and in [0.0, 1.0], got {value}")
@@ -38,7 +38,7 @@ def _validate_threshold(value: float) -> float:
 
 
 class VSLPredictor:
-    """Holds the loaded scikit-learn classifier and runs single-hand inference."""
+    """Lớp giữ mô hình scikit-learn đã nạp và thực hiện suy luận cho từng bàn tay."""
 
     def __init__(
         self,
@@ -48,14 +48,14 @@ class VSLPredictor:
         default_threshold: float = 0.70,
         feature_version: str = "world_wrist_l2_v1",
     ) -> None:
-        """Initialize the predictor with a fitted scikit-learn model and metadata.
+        """Khởi tạo bộ dự đoán từ một mô hình scikit-learn đã train và siêu dữ liệu đi kèm.
 
-        Args:
-            model: Fitted classifier supporting `predict_proba(X)`.
-            classes: Ordered list of class labels (e.g. 39 VSL letters/digits).
-            model_name: Short name of the winning architecture (e.g. `"mlp"`).
-            default_threshold: Default confidence cutoff tuned from CV.
-            feature_version: Tag recording which landmark normalization was used.
+        Tham số:
+            model: Mô hình đã huấn luyện có phương thức `predict_proba(X)`.
+            classes: Danh sách nhãn các lớp theo thứ tự (39 chữ cái và chữ số VSL).
+            model_name: Tên kiến trúc thắng cuộc (ví dụ `"mlp"`).
+            default_threshold: Ngưỡng tin cậy mặc định chọn từ kiểm định chéo.
+            feature_version: Mã phiên bản thuật toán chuẩn hóa đặc trưng.
         """
         if not hasattr(model, "predict_proba"):
             raise ValueError("Loaded model must implement predict_proba()")
@@ -73,13 +73,13 @@ class VSLPredictor:
 
     @classmethod
     def load(cls, model_path: Path) -> VSLPredictor:
-        """Load a saved `.joblib` model bundle from disk and wrap it in `VSLPredictor`.
+        """Nạp file gói mô hình `.joblib` từ ổ đĩa và tạo đối tượng `VSLPredictor`.
 
-        Args:
-            model_path: Path to `models/vsl_model.joblib` created by `scripts/train.py`.
+        Tham số:
+            model_path: Đường dẫn tới `models/vsl_model.joblib` do `scripts/train.py` xuất ra.
 
-        Returns:
-            Ready-to-use `VSLPredictor` instance.
+        Trả về:
+            Đối tượng `VSLPredictor` sẵn sàng nhận yêu cầu dự đoán.
         """
         path = Path(model_path)
         if not path.is_file():
@@ -114,22 +114,22 @@ class VSLPredictor:
         landmarks: Sequence[Sequence[float]],
         threshold: float | None = None,
     ) -> PredictResponse:
-        """Predict the VSL sign from one hand's 21x3 world landmarks.
+        """Dự đoán ký hiệu VSL từ 21x3 tọa độ bàn tay.
 
-        Step-by-step:
-            1. Pick `threshold` (user slider override if given, else `default_threshold`).
-            2. Normalize the 21x3 landmarks (wrist origin + L2 scale -> 63 numbers).
-            3. Run `model.predict_proba()` to get a probability for every class.
-            4. Sort all classes from highest probability to lowest and keep the top 3.
-            5. If `top_conf < effective_threshold`, mark `uncertain=True` and set
-               `letter=None` so the app avoids typing low-confidence guesses.
+        Các bước xử lý:
+            1. Xác định `threshold` (dùng giá trị thanh trượt nếu truyền lên, không thì dùng mặc định).
+            2. Chuẩn hóa 21x3 điểm mốc (dời gốc cổ tay + chia khoảng cách L2 -> vector 63 số).
+            3. Gọi `model.predict_proba()` để lấy xác suất dự đoán cho cả 39 lớp.
+            4. Sắp xếp giảm dần theo xác suất và trích lấy Top-3.
+            5. Nếu `top_conf < effective_threshold`, đánh dấu `uncertain=True` và đặt
+               `letter=None` để tránh ứng dụng tự ghép chữ sai khi độ tin cậy thấp.
 
-        Args:
-            landmarks: 21x3 hand world coordinates in meters.
-            threshold: Optional override for the confidence cutoff in [0.0, 1.0].
+        Tham số:
+            landmarks: 21x3 tọa độ thế giới thực của bàn tay (mét).
+            threshold: Ngưỡng tin cậy ghi đè trong [0.0, 1.0] (tùy chọn).
 
-        Returns:
-            `PredictResponse` containing predicted letter, confidence, top-3, and latency.
+        Trả về:
+            `PredictResponse` gồm chữ dự đoán, độ tin cậy, Top-3 và độ trễ (ms).
         """
         effective_threshold = (
             self.default_threshold
@@ -138,7 +138,7 @@ class VSLPredictor:
         )
 
         start = time.perf_counter()
-        # Reshape (63,) -> (1, 63) because scikit-learn expects a 2D batch of rows.
+        # Đổi kích thước (63,) -> (1, 63) vì scikit-learn yêu cầu ma trận 2 chiều.
         features = normalize_landmarks(landmarks).reshape(1, -1)
         probs_batch = np.asarray(self.model.predict_proba(features), dtype=np.float64)
         if probs_batch.ndim != 2 or probs_batch.shape[0] < 1:
@@ -157,12 +157,12 @@ class VSLPredictor:
                 f"Class count ({len(model_classes)}) does not match probabilities ({len(probs)})"
             )
 
-        # Pair each class name with its predicted probability.
+        # Ghép từng nhãn lớp với xác suất tương ứng.
         scores_by_class: dict[str, float] = {cls_name: 0.0 for cls_name in self.classes}
         for cls_name, prob in zip(model_classes, probs, strict=True):
             scores_by_class[cls_name] = float(prob)
 
-        # Rank classes by highest probability first (alphabetical tie-breaker).
+        # Xếp hạng theo xác suất giảm dần (nếu bằng nhau thì xếp theo thứ tự bảng chữ cái).
         ranked = sorted(
             scores_by_class.items(),
             key=lambda item: (-item[1], item[0]),
@@ -174,7 +174,7 @@ class VSLPredictor:
         top_letter, top_conf = ranked[0]
         latency_ms = max(0.0, (time.perf_counter() - start) * 1000.0)
 
-        # Uncertainty gate: hide the letter when the model is not confident enough.
+        # Cổng lọc độ tin cậy: ẩn chữ dự đoán khi mô hình chưa đủ chắc chắn.
         uncertain = top_conf < effective_threshold
         return PredictResponse(
             letter=None if uncertain else top_letter,

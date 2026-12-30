@@ -1,11 +1,11 @@
-"""Canonical 3D world-landmark normalization, augmentation, and source ID helpers.
+"""Chuẩn hóa tọa độ 3D bàn tay, tăng cường dữ liệu (augmentation) và tách mã nguồn ảnh.
 
-Big picture:
-    MediaPipe detects a hand as 21 3D points (joints such as wrist, knuckles,
-    and fingertips), where each point has (x, y, z) coordinates in meters.
-    This file prepares those 21x3 points so our machine-learning classifier can
-    recognize the hand shape reliably regardless of hand size, hand position,
-    left vs. right hand, or slight wrist tilt.
+Tổng quan:
+    MediaPipe nhận diện một bàn tay thành 21 điểm khớp 3D (cổ tay, đốt ngón tay,
+    đầu ngón tay), mỗi điểm gồm 3 tọa độ (x, y, z) tính theo đơn vị mét.
+    File này xử lý 21x3 điểm đó để mô hình học máy nhận diện đúng dáng tay dù
+    bàn tay to hay nhỏ, đặt ở đâu trong khung hình, tay trái hay tay phải, hay
+    cổ tay hơi nghiêng.
 """
 
 from __future__ import annotations
@@ -16,17 +16,17 @@ from pathlib import Path
 
 import numpy as np
 
-# MediaPipe always outputs 21 hand joints, each with 3 coordinates (x, y, z).
-# Flattening 21 * 3 gives a 63-number feature vector fed into the classifier.
+# MediaPipe luôn trả về 21 khớp tay, mỗi khớp có 3 tọa độ (x, y, z).
+# Duỗi phẳng 21 * 3 ta thu được vector đặc trưng 63 số đưa vào mô hình phân loại.
 NUM_LANDMARKS = 21
 FEATURE_DIM = 63
 
-# Guard threshold to reject broken hands where all 21 points collapsed to 0.
+# Ngưỡng bảo vệ để loại bỏ các mẫu lỗi khi cả 21 điểm bị trùng nhau tại 0.
 _MIN_SCALE = 1e-6
 
-# Roboflow exports augmented images with names like "A_12_jpg.rf.abc123.jpg".
-# This regex strips the ".rf.<hash>" suffix so all augmented copies of the same
-# original photo share one source_id and never leak across train/validation splits.
+# Roboflow xuất ảnh đã nhân bản với tên kiểu "A_12_jpg.rf.abc123.jpg".
+# Biểu thức chính quy này cắt bỏ phần ".rf.<hash>" để các bản sao của cùng một
+# ảnh gốc có chung source_id, tránh lọt dữ liệu giữa tập train và tập validation.
 _ROBOFLOW_SUFFIX_RE = re.compile(
     r"(?:_(?:jpg|jpeg|png))?\.rf\.[A-Za-z0-9]+(?:\.[^.]+)?$",
     re.IGNORECASE,
@@ -34,15 +34,15 @@ _ROBOFLOW_SUFFIX_RE = re.compile(
 
 
 def _validate_points(points: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
-    """Validate and convert raw landmark input into a clean (21, 3) float32 array.
+    """Kiểm tra và chuyển đổi dữ liệu điểm mốc thành mảng float32 kích thước (21, 3).
 
-    What it checks:
-        1. The input can be converted to numbers (float32).
-        2. Its shape is strictly (21, 3) — 21 joints, 3 coordinates each.
-        3. None of the numbers are NaN (Not-a-Number) or Infinity.
+    Hàm này kiểm tra 3 điều kiện:
+        1. Dữ liệu đầu vào ép được sang kiểu số thực float32.
+        2. Kích thước đúng chuẩn (21, 3) — 21 điểm khớp, mỗi điểm 3 tọa độ.
+        3. Không chứa giá trị NaN hoặc vô cực (Inf).
 
     Raises:
-        ValueError: If any of the checks above fail.
+        ValueError: Nếu vi phạm bất kỳ điều kiện nào ở trên.
     """
     try:
         arr = np.asarray(points, dtype=np.float32)
@@ -63,34 +63,34 @@ def _validate_points(points: Sequence[Sequence[float]] | np.ndarray) -> np.ndarr
 def normalize_landmarks(
     points: Sequence[Sequence[float]] | np.ndarray,
 ) -> np.ndarray:
-    """Make a 21x3 hand pose invariant to position and hand size, returning 63 numbers.
+    """Chuẩn hóa dáng tay 21x3 để không phụ thuộc vị trí và kích thước, trả về vector 63 số.
 
-    Why this is needed:
-        A big hand close to the camera and a small hand far away look different
-        in raw coordinates even when signing the exact same letter.
+    Tại sao cần bước này:
+        Bàn tay người lớn đặt gần camera và bàn tay nhỏ đặt xa camera có tọa độ
+        thô rất khác nhau dù cùng làm một chữ cái.
 
-    How it works:
-        1. Shift all 21 points so point 0 (the wrist) sits at the origin (0, 0, 0).
-           This removes hand position from the features.
-        2. Measure the largest 3D distance (L2 norm) from the wrist to any joint.
-        3. Divide every coordinate by that largest distance so the hand fits inside
-           a unit sphere of radius 1. This removes hand size differences.
-        4. Flatten the (21, 3) grid into a 1D vector of length 63 for scikit-learn.
+    Cách hoạt động:
+        1. Lấy tất cả 21 điểm trừ đi điểm 0 (cổ tay) để đưa cổ tay về gốc (0, 0, 0).
+           Nhờ đó vị trí tay trong khung hình không còn ảnh hưởng.
+        2. Tính khoảng cách 3D (chuẩn L2) xa nhất từ cổ tay tới các khớp còn lại.
+        3. Chia toàn bộ tọa độ cho khoảng cách lớn nhất đó để kích thước bàn tay
+           luôn nằm gọn trong bán kính 1. Nhờ đó tay to hay tay nhỏ đều giống nhau.
+        4. Duỗi phẳng mảng (21, 3) thành vector 1 chiều gồm 63 số cho scikit-learn.
 
-    Args:
-        points: 21x3 hand world landmarks in meters.
+    Tham số:
+        points: 21x3 điểm mốc thế giới thực (hand_world_landmarks) theo đơn vị mét.
 
-    Returns:
-        1D float32 numpy array of shape (63,).
+    Trả về:
+        Mảng numpy 1 chiều kiểu float32 có kích thước (63,).
     """
     arr = _validate_points(points)
-    # Step 1: Subtract the wrist (arr[0]) from every joint.
+    # Bước 1: Dời gốc tọa độ về khớp cổ tay (arr[0]).
     centered = arr - arr[0]
-    # Step 2: Compute Euclidean distance of each joint from the wrist, then take max.
+    # Bước 2: Tìm khoảng cách Euclid lớn nhất từ cổ tay tới các khớp khác.
     scale = float(np.max(np.linalg.norm(centered, axis=1)))
     if not np.isfinite(scale) or scale < _MIN_SCALE:
         raise ValueError(f"Degenerate landmark scale: {scale}")
-    # Step 3 & 4: Scale to unit size and flatten from (21, 3) to (63,).
+    # Bước 3 & 4: Chia tỷ lệ về đơn vị chuẩn và duỗi thành vector 63 chiều.
     normalized = centered / np.float32(scale)
     return normalized.astype(np.float32, copy=False).reshape(FEATURE_DIM)
 
@@ -98,18 +98,18 @@ def normalize_landmarks(
 def raw_landmarks_vector(
     points: Sequence[Sequence[float]] | np.ndarray,
 ) -> np.ndarray:
-    """Flatten raw (21, 3) landmarks into 63 numbers WITHOUT normalization.
+    """Duỗi phẳng 21x3 điểm mốc thành vector 63 số mà KHÔNG chuẩn hóa.
 
-    Why this exists:
-        Used as the baseline in our ablation study ("raw" vs "normalized" vs
-        "normalized_augmented") to prove mathematically that wrist+scale
-        normalization improves accuracy.
+    Mục đích:
+        Dùng làm mốc đối chiếu trong thí nghiệm ablation ("raw" so với "normalized"
+        và "normalized_augmented") để chứng minh bằng số liệu rằng bước chuẩn hóa
+        cổ tay + tỷ lệ giúp tăng độ chính xác.
 
-    Args:
-        points: 21x3 hand world landmarks.
+    Tham số:
+        points: 21x3 tọa độ bàn tay.
 
-    Returns:
-        1D float32 numpy array of shape (63,).
+    Trả về:
+        Mảng numpy 1 chiều float32 kích thước (63,).
     """
     arr = _validate_points(points)
     return arr.reshape(FEATURE_DIM).copy()
@@ -122,31 +122,29 @@ def augment_landmarks(
     max_angle_deg: float = 15.0,
     jitter_std: float = 0.015,
 ) -> list[np.ndarray]:
-    """Create realistic synthetic variations of one training hand pose.
+    """Tạo các biến thể thực tế từ 1 mẫu bàn tay để tăng cường tập huấn luyện.
 
-    Why this is needed:
-        Real users sign with either their left or right hand, tilt their wrist
-        slightly, and have small webcam tracking noise. Generating these variants
-        during training (ONLY on the training fold, never on validation/test)
-        makes the model generalize much better to live webcam use.
+    Tại sao cần bước này:
+        Ngoài đời người dùng có thể giơ tay trái hoặc tay phải, hơi nghiêng cổ tay,
+        và webcam luôn có nhiễu nhẹ. Sinh thêm biến thể (CHỈ áp dụng trong fold train,
+        tuyệt đối không dùng trên tập validation/test) giúp mô hình nhận diện tốt
+        hơn khi chạy webcam thật.
 
-    Variants returned for 1 input hand (4 total by default):
-        1. Original hand pose.
-        2. Horizontal mirror (flips x -> -x around the wrist) to teach left/right
-           hand symmetry.
-        3..N. Random in-plane wrist rotations within [-max_angle_deg, +max_angle_deg]
-           plus tiny Gaussian noise scaled proportionally to hand size (keeping
-           the wrist anchor fixed at 0 noise).
+    Mặc định từ 1 mẫu gốc sẽ sinh ra 4 biến thể:
+        1. Dáng tay gốc giữ nguyên.
+        2. Lật ngang theo trục X (x -> -x quanh cổ tay) để học đối xứng tay trái/phải.
+        3..N. Xoay nhẹ trong mặt phẳng trong khoảng [-max_angle_deg, +max_angle_deg]
+           kèm nhiễu Gaussian tỷ lệ theo kích thước bàn tay (giữ nguyên cổ tay = 0 nhiễu).
 
-    Args:
-        points: Input (21, 3) hand world landmarks.
-        rng: Seeded NumPy random generator for reproducible results.
-        num_jitter: Number of rotated+jittered copies to generate (default: 2).
-        max_angle_deg: Max wrist rotation angle in degrees (default: 15.0).
-        jitter_std: Noise strength as a fraction of hand size (default: 1.5%).
+    Tham số:
+        points: Mảng tọa độ (21, 3) của 1 bàn tay.
+        rng: Bộ sinh số ngẫu nhiên có seed cố định để tái lập kết quả.
+        num_jitter: Số bản xoay + thêm nhiễu cần tạo (mặc định: 2).
+        max_angle_deg: Góc xoay tối đa theo độ (mặc định: 15.0 độ).
+        jitter_std: Độ mạnh nhiễu theo tỷ lệ kích thước tay (mặc định: 1.5%).
 
-    Returns:
-        List of (21, 3) float32 numpy arrays (length = 2 + num_jitter).
+    Trả về:
+        Danh sách các mảng float32 kích thước (21, 3) (tổng cộng 2 + num_jitter mẫu).
     """
     if num_jitter < 0:
         raise ValueError(f"num_jitter must be non-negative, got {num_jitter}")
@@ -156,15 +154,15 @@ def augment_landmarks(
     centered = arr - origin
     hand_scale = float(np.max(np.linalg.norm(centered, axis=1)))
 
-    # Variant 1: Original unmodified pose.
+    # Biến thể 1: Giữ nguyên mẫu gốc.
     variants: list[np.ndarray] = [arr.copy()]
 
-    # Variant 2: Mirror horizontally (simulates the opposite hand).
+    # Biến thể 2: Lật gương ngang quanh cổ tay (giả lập tay còn lại).
     mirrored = centered.copy()
     mirrored[:, 0] = -mirrored[:, 0]
     variants.append((mirrored + origin).astype(np.float32, copy=False))
 
-    # Variants 3+: Slight 2D wrist rotation around the z-axis + tiny sensor noise.
+    # Biến thể 3 trở đi: Xoay 2D quanh trục Z và thêm nhiễu cảm biến nhẹ.
     for _ in range(num_jitter):
         angle_rad = float(np.deg2rad(rng.uniform(-max_angle_deg, max_angle_deg)))
         cos_a = float(np.cos(angle_rad))
@@ -172,16 +170,16 @@ def augment_landmarks(
         rot_2d = np.array([[cos_a, -sin_a], [sin_a, cos_a]], dtype=np.float32)
 
         rotated = centered.copy()
-        # Rotate (x, y) coordinates using the 2x2 rotation matrix.
+        # Nhân tọa độ (x, y) với ma trận xoay 2x2.
         rotated[:, :2] = rotated[:, :2] @ rot_2d.T
         if hand_scale > 0.0:
-            # Scale noise relative to hand_scale so it works identically in meters or unit scale.
+            # Tỷ lệ nhiễu theo kích thước tay để hoạt động đồng nhất ở mọi đơn vị đo.
             noise = rng.normal(
                 0.0, jitter_std * hand_scale, size=rotated.shape
             ).astype(np.float32)
         else:
             noise = np.zeros_like(rotated)
-        # Keep the wrist joint anchored with zero noise.
+        # Giữ khớp cổ tay cố định, không cộng nhiễu.
         noise[0] = 0.0
         variants.append((rotated + noise + origin).astype(np.float32, copy=False))
 
@@ -189,17 +187,16 @@ def augment_landmarks(
 
 
 def strip_source_id(filename: str) -> str:
-    """Extract the base original photo ID from a filename to prevent data leakage.
+    """Tách mã nhận diện ảnh gốc từ tên file để chống rò rỉ dữ liệu (data leakage).
 
-    Example:
+    Ví dụ:
         "hand_01_jpg.rf.9a8b7c6d.jpg" -> "hand_01"
         "A_001.jpg"                   -> "A_001"
 
-    Why this matters:
-        Roboflow creates multiple augmented images from the same original photo.
-        By giving all of them the same source_id, StratifiedGroupKFold keeps
-        them together in the same fold so the test fold never cheats by seeing
-        a near-duplicate of a training photo.
+    Tại sao quan trọng:
+        Roboflow tạo nhiều ảnh tăng cường từ cùng một tấm ảnh gốc. Khi tất cả
+        chúng có chung source_id, StratifiedGroupKFold sẽ gom chúng vào cùng 1 fold
+        để tập kiểm thử không bao giờ "nhìn trộm" bản sao của ảnh đã train.
     """
     name = Path(filename.replace("\\", "/")).name
     if _ROBOFLOW_SUFFIX_RE.search(name):
@@ -212,21 +209,20 @@ def square_pad_crop(
     bbox_xyxy: tuple[int, int, int, int],
     margin: float = 0.20,
 ) -> np.ndarray:
-    """Crop a hand bounding box with breathing room and pad it into a 1:1 square.
+    """Cắt vùng bàn tay theo khung bao (bbox) kèm lề mở rộng rồi đệm viền đen thành hình vuông 1:1.
 
-    Why this is needed:
-        YOLO datasets provide tight rectangular boxes around the hand.
-        MediaPipe detects hands much more reliably when there is a 20% margin
-        around the fingers and the crop is padded to a square without stretching
-        (distorting) the hand's proportions.
+    Tại sao cần bước này:
+        Bộ dữ liệu YOLO gắn khung chữ nhật khá sát bàn tay. MediaPipe bắt tay
+        chính xác hơn nhiều khi có thêm khoảng thở 20% xung quanh các ngón tay và
+        ảnh được đệm vuông thay vì kéo giãn làm méo tỷ lệ ngón.
 
-    Args:
-        image: Input OpenCV image as a 2D (grayscale) or 3D (color) numpy array.
-        bbox_xyxy: Bounding box coordinates (x1, y1, x2, y2) in pixels.
-        margin: Extra border ratio added around the box (0.20 = 20% on each side).
+    Tham số:
+        image: Ảnh OpenCV dạng mảng numpy 2D (xám) hoặc 3D (màu).
+        bbox_xyxy: Tọa độ khung bao (x1, y1, x2, y2) theo pixel.
+        margin: Tỷ lệ mở rộng viền mỗi cạnh (0.20 = mở rộng 20%).
 
-    Returns:
-        Square cropped image with black (zero) padding on the shorter sides.
+    Trả về:
+        Ảnh hình vuông đã cắt vùng tay và đệm viền đen (số 0) ở cạnh ngắn hơn.
     """
     if not isinstance(image, np.ndarray) or image.ndim not in (2, 3):
         raise ValueError("image must be a 2D or 3D numpy array")
@@ -244,7 +240,7 @@ def square_pad_crop(
             f"bbox_xyxy {bbox_xyxy} is outside image bounds {(width, height)}"
         )
 
-    # Expand the box by `margin` on all four sides, clamped inside the image edges.
+    # Mở rộng khung bao thêm `margin` ở cả 4 phía, chặn lại không vượt quá mép ảnh.
     bw = x2 - x1
     bh = y2 - y1
     pad_x = int(round(bw * margin))
@@ -255,7 +251,7 @@ def square_pad_crop(
     cx2 = min(width, x2 + pad_x)
     cy2 = min(height, y2 + pad_y)
 
-    # Cut out the hand region and paste it centered onto a black square canvas.
+    # Cắt vùng bàn tay và dán vào chính giữa một khung nền đen hình vuông.
     crop = image[cy1:cy2, cx1:cx2]
     ch, cw = crop.shape[:2]
     side = max(ch, cw)

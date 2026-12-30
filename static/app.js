@@ -1,38 +1,35 @@
 /**
- * Main frontend controller for the VSL Sign Reader web interface.
+ * Bộ điều khiển giao diện chính của ứng dụng web VSL Sign Reader.
  *
- * Big picture (how live webcam reading works end-to-end):
- *   1. On page load, `loadHealth()` calls `GET /health` to check whether the
- *      trained model and Gemini/Groq LLM are ready, updating the top status badges.
- *   2. When the user clicks "Bật Camera", `startCamera()` requests the webcam
- *      (front camera on phones via `facingMode: "user"`) and loads MediaPipe
- *      HandLandmarker in 3 resilient tiers:
- *        - Tier 1 ("local"): offline files in `/static/vendor/mediapipe/`
- *        - Tier 2 ("cdn"): public jsDelivr + Google Storage CDN
- *        - Tier 3 ("snapshot"): sends JPEG frames to server `POST /predict-image`
- *   3. Every animation frame (`tickFrame`), MediaPipe finds the 21 hand joints,
- *      `drawMirroredFrameAndSkeleton()` draws the mirrored selfie feed + green
- *      hand skeleton, and `sendLandmarksPrediction()` posts the 21x3 3D world
- *      landmarks to `POST /predict` (~6–7 times/second).
- *   4. `wordBuilder.update(...)` turns steady holds into committed letters in
- *      the "Văn bản thô" box.
- *   5. Clicking "Thêm dấu tiếng Việt" calls `POST /format-text`; clicking
- *      "Đọc to" uses the browser's built-in Vietnamese Web Speech API.
+ * Tổng quan (luồng hoạt động từ đầu đến cuối khi đọc thủ ngữ qua webcam):
+ *   1. Khi vừa mở trang, `loadHealth()` gọi `GET /health` để kiểm tra xem mô hình
+ *      AI và LLM (Gemini/Groq) đã sẵn sàng chưa, rồi cập nhật các nhãn trên thanh đầu trang.
+ *   2. Khi người dùng bấm "Bật Camera", `startCamera()` xin quyền mở webcam (ưu tiên
+ *      camera trước trên điện thoại nhờ `facingMode: "user"`) và nạp MediaPipe theo 3 tầng:
+ *        - Tầng 1 ("local"): file cục bộ trong `/static/vendor/mediapipe/` (dùng được khi mất mạng)
+ *        - Tầng 2 ("cdn"): tải từ jsDelivr + Google Storage nếu máy chưa chạy `setup_assets.py`
+ *        - Tầng 3 ("snapshot"): gửi ảnh JPEG lên server `POST /predict-image` nếu trình duyệt không chạy được WASM
+ *   3. Trên mỗi khung hình (`tickFrame`), MediaPipe tìm 21 khớp tay, hàm
+ *      `drawMirroredFrameAndSkeleton()` vẽ khung hình lật gương + khung xương xanh lá,
+ *      và `sendLandmarksPrediction()` gửi 21x3 tọa độ 3D lên `POST /predict` (~6–7 lần/giây).
+ *   4. `wordBuilder.update(...)` biến thao tác giữ tay ổn định thành chữ cái trong ô "Văn bản thô".
+ *   5. Bấm "Thêm dấu tiếng Việt" gọi `POST /format-text`; bấm "Đọc to" dùng Web Speech API
+ *      đọc tiếng Việt có sẵn trong trình duyệt.
  */
 import { WordBuilder } from "./word_builder.js";
 
-// Throttle limits so we don't flood the backend with unnecessary HTTP requests.
-const PREDICT_INTERVAL_MS = 150;   // Send landmarks to /predict at most every 150 ms
-const SNAPSHOT_INTERVAL_MS = 350;  // Send JPEG snapshots to /predict-image every 350 ms
-const SNAPSHOT_MAX_WIDTH = 640;    // Resize fallback snapshots to keep uploads small
-const COMMIT_FLASH_MS = 450;       // Briefly highlight a newly committed letter in green
+// Khoảng thời gian giãn cách để không gửi yêu cầu HTTP quá dày làm nghẽn server.
+const PREDICT_INTERVAL_MS = 150;   // Gửi tọa độ lên /predict tối đa mỗi 150 ms
+const SNAPSHOT_INTERVAL_MS = 350;  // Gửi ảnh dự phòng lên /predict-image mỗi 350 ms
+const SNAPSHOT_MAX_WIDTH = 640;    // Thu gọn chiều rộng ảnh snapshot để upload nhẹ hơn
+const COMMIT_FLASH_MS = 450;       // Nháy màu xanh lá 450 ms khi vừa chốt xong 1 chữ
 
-// Tier 1 (Offline-first): local MediaPipe assets downloaded by scripts/setup_assets.py
+// Tầng 1 (Ưu tiên chạy ngoại tuyến): bộ MediaPipe đã tải sẵn bởi scripts/setup_assets.py
 const LOCAL_BUNDLE_URL = "/static/vendor/mediapipe/vision_bundle.mjs";
 const LOCAL_WASM_URL = "/static/vendor/mediapipe/wasm";
 const LOCAL_MODEL_URL = "/static/models/hand_landmarker.task";
 
-// Tier 2 (Online fallback): public CDN URLs if local assets were not downloaded
+// Tầng 2 (Dự phòng trực tuyến): CDN công khai nếu chưa tải file cục bộ
 const CDN_BUNDLE_URL =
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs";
 const CDN_WASM_URL =
@@ -40,7 +37,7 @@ const CDN_WASM_URL =
 const CDN_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
 
-// Standard 21-edge MediaPipe HandLandmarker skeleton connections (pairs of joint IDs 0..20).
+// 21 đoạn nối khung xương chuẩn giữa 21 khớp tay (chỉ số 0..20) của MediaPipe.
 const HAND_CONNECTIONS = [
   [0, 1],
   [1, 2],
@@ -65,11 +62,11 @@ const HAND_CONNECTIONS = [
   [19, 20],
 ];
 
-// Joint indices for the 5 fingertips (thumb=4, index=8, middle=12, ring=16, pinky=20),
-// drawn in cyan so finger poses stand out clearly on the canvas overlay.
+// Chỉ số 5 đầu ngón tay (cái=4, trỏ=8, giữa=12, áp út=16, út=20),
+// được tô màu xanh dương sáng trên canvas để dễ quan sát dáng ngón.
 const FINGERTIP_INDICES = new Set([4, 8, 12, 16, 20]);
 
-// Cache references to every interactive HTML element once at startup.
+// Lưu sẵn tham chiếu đến các thẻ HTML hay dùng một lần duy nhất lúc tải trang.
 const dom = {
   apiStatusBadge: document.getElementById("api-status-badge"),
   modelInfoBadge: document.getElementById("model-info-badge"),
@@ -114,20 +111,20 @@ const dom = {
   uploadResult: document.getElementById("upload-result"),
 };
 
-// 2D drawing context for the visible camera canvas, plus an offscreen canvas
-// used only when compressing frames in "Server Snapshot" fallback mode.
+// Ngữ cảnh vẽ 2D cho khung camera chính, cộng thêm 1 canvas ẩn dùng riêng
+// để nén khung hình thành JPEG khi chạy chế độ dự phòng Server Snapshot.
 const ctx = dom.canvas.getContext("2d");
 const snapshotCanvas = document.createElement("canvas");
 const snapshotCtx = snapshotCanvas.getContext("2d");
 
-// Instantiate the Hold-to-Commit state machine from word_builder.js.
+// Khởi tạo máy trạng thái Giữ-để-chốt từ file word_builder.js.
 const wordBuilder = new WordBuilder({
   holdMs: Number(dom.holdMsSlider.value) || 800,
   rearmNoHandMs: 400,
   sameLetterCooldownMs: 1200,
 });
 
-// Centralized mutable runtime state for the camera session and API calls.
+// Toàn bộ trạng thái động của phiên camera và các yêu cầu gọi API.
 const state = {
   threshold: Number(dom.thresholdSlider.value) || 0.7,
   modelLoaded: true,
@@ -135,7 +132,7 @@ const state = {
   running: false,
   starting: false,
   rafId: null,
-  sessionEpoch: 0, // Incremented on start/stop to ignore stale responses from old sessions
+  sessionEpoch: 0, // Tăng mỗi lần bật/tắt camera để bỏ qua kết quả trễ từ phiên cũ
 
   handLandmarker: null,
   trackingMode: "none", // "none" | "local" | "cdn" | "snapshot"
@@ -143,7 +140,7 @@ const state = {
   lastVideoTimestampMs: -1,
   lastLandmarks2d: null,
   handCurrentlyDetected: false,
-  handEpoch: 0, // Incremented whenever the hand disappears to discard late API replies
+  handEpoch: 0, // Tăng mỗi khi hạ tay khỏi khung hình để bỏ qua kết quả API đến trễ
 
   inFlight: false,
   lastRequestMs: 0,
@@ -155,7 +152,7 @@ const state = {
 };
 
 /**
- * Return a blank "no hand detected" prediction object used for resets.
+ * Tạo đối tượng dự đoán rỗng ("không thấy bàn tay") dùng khi khởi tạo hoặc đặt lại trạng thái.
  */
 function createEmptyPrediction() {
   return {
@@ -169,7 +166,7 @@ function createEmptyPrediction() {
 }
 
 /**
- * Update a status pill's text and color theme (`neutral`, `ok`, `warn`, `error`).
+ * Cập nhật chữ và màu sắc (`neutral`, `ok`, `warn`, `error`) cho một nhãn trạng thái (badge).
  */
 function setBadge(el, text, variant = "neutral") {
   el.textContent = text;
@@ -177,7 +174,7 @@ function setBadge(el, text, variant = "neutral") {
 }
 
 /**
- * Convert backend LLM provider codes (`"gemini"`, `"groq"`, `"fallback"`) into display labels.
+ * Đổi mã nhà cung cấp LLM từ backend (`"gemini"`, `"groq"`, `"fallback"`) sang nhãn hiển thị đẹp.
  */
 function formatProviderLabel(provider) {
   if (provider === "gemini") return "Gemini";
@@ -186,7 +183,7 @@ function formatProviderLabel(provider) {
 }
 
 /**
- * Format a probability in [0, 1] as a whole percentage string (e.g. `0.918` -> `"92%"`).
+ * Định dạng xác suất trong [0, 1] thành phần trăm nguyên (vd `0.918` -> `"92%"`).
  */
 function formatPercent(value) {
   const numeric = Number(value);
@@ -195,7 +192,7 @@ function formatPercent(value) {
 }
 
 /**
- * Clamp and apply a new confidence threshold to both `state` and the slider UI.
+ * Giới hạn ngưỡng tin cậy trong [0.30, 0.98] và đồng bộ cả biến `state` lẫn thanh trượt giao diện.
  */
 function setThreshold(value) {
   const parsed = Number(value);
@@ -207,8 +204,8 @@ function setThreshold(value) {
 }
 
 /**
- * Write `text` into the editable raw-text textarea only when it actually changed
- * (avoids resetting the user's typing cursor position on every animation frame).
+ * Chỉ ghi đè nội dung ô "Văn bản thô" khi chuỗi thật sự thay đổi
+ * (tránh làm nhảy con trỏ khi người dùng đang tự gõ chữ trong ô đó).
  */
 function syncRawTextDisplay(text) {
   if (dom.rawText.value !== text) {
@@ -217,7 +214,7 @@ function syncRawTextDisplay(text) {
 }
 
 /**
- * Render the Top-3 candidate bars (letter + horizontal fill bar + percentage).
+ * Vẽ danh sách Top-3 gợi ý (chữ cái + thanh phần trăm ngang + điểm số).
  */
 function renderTop3(top3) {
   dom.top3List.textContent = "";
@@ -256,8 +253,8 @@ function renderTop3(top3) {
 }
 
 /**
- * Refresh the entire right-hand readout panel (big letter box, confidence %,
- * Hold-to-Commit progress bar, status line, raw text, Top-3 list, and latency).
+ * Cập nhật toàn bộ bảng kết quả bên phải: ô chữ lớn, % độ tin cậy,
+ * thanh tiến trình giữ chữ, dòng trạng thái, văn bản thô, Top-3 và độ trễ (ms).
  */
 function renderPredictionUI(prediction, wbState, nowMs) {
   const isFlashing = nowMs < state.commitFlashUntilMs;
@@ -305,7 +302,7 @@ function renderPredictionUI(prediction, wbState, nowMs) {
 }
 
 /**
- * Show or hide the inline red error message directly below the camera panel.
+ * Hiển thị hoặc ẩn thông báo lỗi màu đỏ ngay dưới khung camera.
  */
 function showCameraError(message) {
   if (!message) {
@@ -318,7 +315,7 @@ function showCameraError(message) {
 }
 
 /**
- * Update the "Theo dõi" badge to show which MediaPipe tracking tier is active.
+ * Cập nhật nhãn "Theo dõi" để người dùng biết đang dùng MediaPipe cục bộ, CDN hay Server Snapshot.
  */
 function setTrackingBadge(mode) {
   if (mode === "local") {
@@ -333,8 +330,8 @@ function setTrackingBadge(mode) {
 }
 
 /**
- * Poll `GET /health` at startup (with up to 3 automatic retries for cold starts)
- * to populate API, Model, LLM badges and sync the model's default threshold.
+ * Gọi `GET /health` lúc mở trang (tự thử lại tối đa 3 lần khi server đang khởi động)
+ * để điền các nhãn API/Model/LLM và lấy ngưỡng tin cậy mặc định của mô hình.
  */
 async function loadHealth(attempt = 1) {
   try {
@@ -387,8 +384,8 @@ async function loadHealth(attempt = 1) {
 }
 
 /**
- * Dynamically import MediaPipe Tasks Vision and initialize a HandLandmarker
- * in VIDEO mode, trying GPU acceleration first and falling back to CPU.
+ * Nạp động thư viện MediaPipe Tasks Vision và khởi tạo HandLandmarker ở chế độ VIDEO,
+ * ưu tiên tăng tốc GPU trước rồi mới lùi về CPU nếu thiết bị không hỗ trợ WebGL.
  */
 async function createLandmarkerWithSource(bundleUrl, wasmUrl, modelUrl) {
   const mp = await import(bundleUrl);
@@ -426,10 +423,10 @@ async function createLandmarkerWithSource(bundleUrl, wasmUrl, modelUrl) {
 }
 
 /**
- * Select the best available hand-tracking backend once per page session:
- *   1. Offline local MediaPipe (`/static/vendor/mediapipe`)
- *   2. Public MediaPipe CDN
- *   3. Server Snapshot fallback (`POST /predict-image`)
+ * Tự động chọn chế độ theo dõi bàn tay tốt nhất 1 lần mỗi phiên mở trang:
+ *   1. MediaPipe cục bộ ngoại tuyến (`/static/vendor/mediapipe`)
+ *   2. MediaPipe từ CDN công khai
+ *   3. Server Snapshot dự phòng (`POST /predict-image`)
  */
 async function ensureTrackingMode() {
   if (state.trackingMode !== "none") {
@@ -470,9 +467,9 @@ async function ensureTrackingMode() {
 }
 
 /**
- * Draw the horizontally mirrored webcam frame plus the 21-joint hand skeleton.
- * Color coding: amber = wrist (joint 0), cyan = 5 fingertips, white = knuckles,
- * green lines = finger bones.
+ * Vẽ khung hình webcam đã lật gương cùng khung xương 21 khớp tay lên canvas.
+ * Quy ước màu: vàng cam = cổ tay (khớp 0), xanh dương = 5 đầu ngón, trắng = đốt ngón,
+ * đường xanh lá = xương bàn tay.
  */
 function drawMirroredFrameAndSkeleton(landmarks2d) {
   const width = dom.canvas.width;
@@ -481,8 +478,8 @@ function drawMirroredFrameAndSkeleton(landmarks2d) {
 
   ctx.save();
   ctx.clearRect(0, 0, width, height);
-  // Mirror horizontally; result.landmarks[0] matches unmirrored video coordinates,
-  // so drawing inside the same transform aligns the skeleton exactly with the mirrored hand.
+  // Lật ngang khung hình như gương; vì tọa độ `landmarks2d` khớp với video gốc nên
+  // vẽ chung trong cùng phép biến đổi lật sẽ giúp khung xương bám khít từng ngón tay.
   ctx.translate(width, 0);
   ctx.scale(-1, 1);
 
@@ -494,7 +491,7 @@ function drawMirroredFrameAndSkeleton(landmarks2d) {
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // Draw dark outline first so green skeleton lines remain readable over bright backgrounds.
+    // Vẽ viền tối trước để đường xương xanh lá luôn nổi bật kể cả trên nền phòng sáng.
     ctx.strokeStyle = "rgba(15, 23, 42, 0.72)";
     ctx.lineWidth = 6;
     ctx.beginPath();
@@ -517,7 +514,7 @@ function drawMirroredFrameAndSkeleton(landmarks2d) {
     }
     ctx.stroke();
 
-    // Draw circular markers at each of the 21 detected hand joints.
+    // Vẽ chấm tròn tại từng điểm trong 21 khớp tay.
     for (let i = 0; i < landmarks2d.length; i += 1) {
       const pt = landmarks2d[i];
       const x = pt.x * width;
@@ -539,7 +536,7 @@ function drawMirroredFrameAndSkeleton(landmarks2d) {
 }
 
 /**
- * Check if an HTTP 503 error detail specifically means the classifier `.joblib` is missing.
+ * Kiểm tra xem thông báo lỗi HTTP 503 có đúng là do server chưa có file mô hình `.joblib` không.
  */
 function isClassifierUnavailableDetail(detail) {
   return (
@@ -549,7 +546,7 @@ function isClassifierUnavailableDetail(detail) {
 }
 
 /**
- * Reset `state.latestPrediction` to uncertain (e.g. after a transient network error).
+ * Đưa dự đoán hiện tại về trạng thái "Không chắc chắn" (dùng khi gặp lỗi mạng tạm thời).
  */
 function resetLatestPredictionUncertain(handDetected) {
   state.latestPrediction = {
@@ -563,7 +560,7 @@ function resetLatestPredictionUncertain(handDetected) {
 }
 
 /**
- * Switch the UI into "no model loaded" warning mode so we stop polling `/predict`.
+ * Bật thanh cảnh báo thiếu mô hình và tạm ngưng gửi yêu cầu tới `/predict`.
  */
 function handleModelUnavailable() {
   state.modelLoaded = false;
@@ -574,9 +571,9 @@ function handleModelUnavailable() {
 }
 
 /**
- * Send 21x3 MediaPipe world landmarks to `POST /predict` (throttled to ~150 ms).
- * Uses `epoch` and `handEpoch` guards to discard stale replies if the camera
- * stopped or the hand left the frame while the HTTP request was in flight.
+ * Gửi 21x3 tọa độ 3D bàn tay lên `POST /predict` (tối đa 1 lần mỗi 150 ms).
+ * Dùng 2 biến khóa `epoch` và `handEpoch` để loại bỏ kết quả phản hồi đến trễ
+ * sau khi người dùng đã tắt camera hoặc đã hạ tay xuống.
  */
 async function sendLandmarksPrediction(worldLandmarks, epoch, handEpoch, nowMs) {
   if (state.inFlight || !state.modelLoaded) return;
@@ -649,8 +646,8 @@ async function sendLandmarksPrediction(worldLandmarks, epoch, handEpoch, nowMs) 
 }
 
 /**
- * Capture the current webcam frame into a compressed JPEG Blob (max width 640 px).
- * Used only in Tier 3 ("Server Snapshot") when in-browser MediaPipe cannot load.
+ * Chụp khung hình webcam hiện tại thành ảnh JPEG nén (rộng tối đa 640 px).
+ * Chỉ dùng cho chế độ dự phòng Tầng 3 ("Server Snapshot") khi trình duyệt không nạp được MediaPipe.
  */
 function captureSnapshotBlob() {
   return new Promise((resolve) => {
@@ -675,8 +672,8 @@ function captureSnapshotBlob() {
 }
 
 /**
- * Tier-3 fallback: upload a JPEG snapshot of the webcam frame to `POST /predict-image`
- * every 350 ms when browser-side MediaPipe WASM is unavailable.
+ * Dự phòng Tầng 3: gửi ảnh JPEG chụp từ webcam lên `POST /predict-image` mỗi 350 ms
+ * khi MediaPipe WASM trên trình duyệt không thể chạy.
  */
 async function sendSnapshotPrediction(epoch, nowMs) {
   if (state.inFlight || !state.modelLoaded) return;
@@ -754,11 +751,11 @@ async function sendSnapshotPrediction(epoch, nowMs) {
 }
 
 /**
- * Main `requestAnimationFrame` loop running while the camera is active:
- *   1. Match canvas resolution to the live video stream.
- *   2. Run MediaPipe `detectForVideo()` on each new video frame (or snapshot fallback).
- *   3. Draw the mirrored frame and 21-point hand skeleton onto `<canvas>`.
- *   4. Advance the Hold-to-Commit `wordBuilder` state machine and update the UI.
+ * Vòng lặp chính `requestAnimationFrame` chạy liên tục khi camera đang bật:
+ *   1. Căn kích thước `<canvas>` khớp với độ phân giải thực tế của webcam.
+ *   2. Gọi MediaPipe `detectForVideo()` mỗi khi có khung video mới (hoặc chạy snapshot dự phòng).
+ *   3. Vẽ ảnh gương kèm khung xương 21 khớp tay lên màn hình.
+ *   4. Cập nhật máy trạng thái `wordBuilder` và vẽ lại bảng kết quả bên phải.
  */
 function tickFrame(epoch) {
   if (!state.running || epoch !== state.sessionEpoch) return;
@@ -777,7 +774,7 @@ function tickFrame(epoch) {
     if (state.handLandmarker && state.trackingMode !== "snapshot") {
       if (dom.video.currentTime !== state.lastVideoTime) {
         state.lastVideoTime = dom.video.currentTime;
-        // MediaPipe VIDEO mode requires strictly increasing timestamps in ms.
+        // MediaPipe chế độ VIDEO yêu cầu mốc thời gian (ms) phải tăng nghiêm ngặt.
         const tsMs = Math.max(nowMs, state.lastVideoTimestampMs + 1);
         state.lastVideoTimestampMs = tsMs;
 
@@ -826,7 +823,7 @@ function tickFrame(epoch) {
     drawMirroredFrameAndSkeleton(state.lastLandmarks2d);
   }
 
-  // Feed the latest classification result into Hold-to-Commit and render the UI.
+  // Đưa kết quả dự đoán mới nhất vào máy trạng thái Hold-to-Commit và cập nhật giao diện.
   const wbState = state.modelLoaded
     ? wordBuilder.update({
         letter: state.latestPrediction.letter,
@@ -852,8 +849,8 @@ function tickFrame(epoch) {
 }
 
 /**
- * Request webcam permission (preferring the front/selfie camera on mobile),
- * load MediaPipe tracking, and start the live `tickFrame` animation loop.
+ * Xin quyền mở webcam (ưu tiên camera trước trên điện thoại),
+ * nạp MediaPipe và khởi chạy vòng lặp khung hình `tickFrame`.
  */
 async function startCamera() {
   if (state.running || state.starting) return;
@@ -925,8 +922,8 @@ async function startCamera() {
 }
 
 /**
- * Stop the animation loop, release all webcam tracks (turns off camera LED),
- * clear the canvas, and reset the readout panel back to idle.
+ * Dừng vòng lặp vẽ, ngắt toàn bộ luồng webcam (tắt đèn camera),
+ * xóa sạch canvas và đưa khu vực kết quả về trạng thái nghỉ.
  */
 function stopCamera() {
   state.sessionEpoch += 1;
@@ -966,17 +963,17 @@ function stopCamera() {
   renderPredictionUI(state.latestPrediction, idleState, 0);
 }
 
-/** Append a space to the raw text box. */
+/** Thêm 1 dấu cách vào ô văn bản thô. */
 function handleSpace() {
   syncRawTextDisplay(wordBuilder.appendSpace());
 }
 
-/** Delete the last character from the raw text box. */
+/** Xóa ký tự cuối cùng trong ô văn bản thô. */
 function handleBackspace() {
   syncRawTextDisplay(wordBuilder.backspace());
 }
 
-/** Clear both raw and formatted text boxes and reset LLM status badge. */
+/** Xóa sạch cả hai ô văn bản và đưa nhãn trạng thái LLM về ban đầu. */
 function handleClear() {
   syncRawTextDisplay(wordBuilder.clear());
   dom.formattedText.value = "";
@@ -985,8 +982,8 @@ function handleClear() {
 }
 
 /**
- * Send the accumulated raw text to `POST /format-text` so Gemini/Groq restores
- * Vietnamese diacritics, displaying the result and provider badge cleanly.
+ * Gửi chuỗi chữ thô sang `POST /format-text` để Gemini/Groq khôi phục dấu tiếng Việt,
+ * sau đó hiển thị kết quả kèm nhãn nguồn xử lý (Gemini / Groq / Fallback).
  */
 async function handleFormatVietnamese() {
   const rawText = wordBuilder.getText();
@@ -1033,8 +1030,8 @@ async function handleFormatVietnamese() {
 }
 
 /**
- * Read the formatted Vietnamese text (or raw text if unformatted) aloud using
- * the browser's built-in Web Speech API (`speechSynthesis`, `vi-VN` voice).
+ * Đọc thành tiếng câu tiếng Việt đã định dạng (hoặc văn bản thô nếu chưa định dạng)
+ * bằng Web Speech API (`speechSynthesis`, giọng `vi-VN`) tích hợp sẵn trong trình duyệt.
  */
 function handleSpeak() {
   const textToSpeak =
@@ -1064,7 +1061,7 @@ function handleSpeak() {
   window.speechSynthesis.speak(utterance);
 }
 
-/** Render a status or error message inside the uploaded-image result panel. */
+/** Hiển thị thông báo hoặc dòng lỗi trong khung kết quả nhận diện ảnh tải lên. */
 function renderUploadMessage(message, isError = false) {
   dom.uploadResult.textContent = "";
   const p = document.createElement("p");
@@ -1075,7 +1072,7 @@ function renderUploadMessage(message, isError = false) {
   dom.uploadResult.appendChild(p);
 }
 
-/** Format and display the JSON result returned by `POST /predict-image`. */
+/** Trình bày kết quả JSON trả về từ `POST /predict-image` (chữ, độ tin cậy, Top-3, độ trễ). */
 function renderUploadPrediction(data) {
   dom.uploadResult.textContent = "";
 
@@ -1114,8 +1111,8 @@ function renderUploadPrediction(data) {
 }
 
 /**
- * Upload the user-selected photo to `POST /predict-image` (useful on PCs
- * without a webcam or for testing saved hand images).
+ * Gửi file ảnh người dùng chọn lên `POST /predict-image` (rất hữu ích trên máy
+ * bàn không có webcam hoặc khi muốn thử ảnh bàn tay có sẵn).
  */
 async function handleImagePredict() {
   const file = dom.imageUpload.files?.[0];
@@ -1160,8 +1157,8 @@ async function handleImagePredict() {
 }
 
 /**
- * Return true when global Space/Backspace shortcuts should be ignored so they
- * don't interfere while the user is typing in a textarea or clicking a button.
+ * Trả về true nếu nên bỏ qua phím tắt toàn cục (Space/Backspace) — ví dụ khi
+ * người dùng đang gõ chữ trong ô nhập liệu hoặc đang chọn nút bấm.
  */
 function shouldIgnoreShortcut(event) {
   if (event.ctrlKey || event.metaKey || event.altKey) return true;
@@ -1178,8 +1175,8 @@ function shouldIgnoreShortcut(event) {
 }
 
 /**
- * Attach all button clicks, slider adjustments, textarea edits, file preview,
- * keyboard shortcuts (`Space` / `Backspace`), and page-unload cleanup handlers.
+ * Gắn toàn bộ sự kiện cho nút bấm, thanh trượt, ô văn bản, xem trước ảnh,
+ * phím tắt bàn phím (`Space` / `Backspace`) và dọn dẹp khi đóng tab.
  */
 function bindEvents() {
   dom.btnToggleCamera.addEventListener("click", () => {
@@ -1200,7 +1197,7 @@ function bindEvents() {
     dom.holdMsValue.textContent = `${holdMs} ms`;
   });
 
-  // Keep WordBuilder synchronized when the user types/edits directly in the raw textarea.
+  // Đồng bộ lại WordBuilder mỗi khi người dùng tự gõ hoặc sửa trong ô Văn bản thô.
   dom.rawText.addEventListener("input", () => {
     wordBuilder.setText(dom.rawText.value);
   });
@@ -1212,7 +1209,7 @@ function bindEvents() {
   dom.btnSpeak.addEventListener("click", handleSpeak);
   dom.btnPredictImage.addEventListener("click", () => void handleImagePredict());
 
-  // Show a local image preview as soon as the user picks a file to test.
+  // Hiển thị ảnh xem trước ngay khi người dùng chọn file để kiểm tra.
   dom.imageUpload.addEventListener("change", () => {
     if (state.uploadPreviewUrl) {
       URL.revokeObjectURL(state.uploadPreviewUrl);
@@ -1229,7 +1226,7 @@ function bindEvents() {
     dom.uploadPreview.hidden = false;
   });
 
-  // Global keyboard shortcuts when not focused on a form field.
+  // Phím tắt toàn cục khi con trỏ không nằm trong ô nhập liệu.
   document.addEventListener("keydown", (event) => {
     if (shouldIgnoreShortcut(event)) return;
 
@@ -1244,7 +1241,7 @@ function bindEvents() {
     }
   });
 
-  // Clean up preview blob URL and stop the webcam when closing or refreshing the tab.
+  // Giải phóng URL ảnh xem trước và tắt webcam sạch sẽ khi đóng hoặc tải lại trang.
   window.addEventListener("beforeunload", () => {
     if (state.uploadPreviewUrl) {
       URL.revokeObjectURL(state.uploadPreviewUrl);
@@ -1253,7 +1250,7 @@ function bindEvents() {
   });
 }
 
-// Bootstrap the application on initial script load.
+// Khởi chạy ứng dụng ngay khi script được nạp.
 bindEvents();
 setThreshold(state.threshold);
 void loadHealth();
